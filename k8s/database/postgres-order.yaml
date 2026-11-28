@@ -1,0 +1,125 @@
+# PostgreSQL for order-service & admin-service（共享 order_db）
+# Service 名称 postgres-order 与 configs/order-service.yaml、configs/admin-service.yaml 中 database.host 一致
+---
+# ConfigMap: 非敏感配置
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-order-config
+  namespace: bookstore
+data:
+  POSTGRES_DB: order_db
+  POSTGRES_USER: bookstore
+---
+# Secret: 敏感配置
+apiVersion: v1
+kind: Secret
+metadata:
+  name: postgres-order-secret
+  namespace: bookstore
+type: Opaque
+stringData:
+  POSTGRES_PASSWORD: bookstore123
+---
+# PersistentVolumeClaim: 持久化存储
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-order-data
+  namespace: bookstore
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+# Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres-order
+  namespace: bookstore
+  labels:
+    app: postgres-order
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres-order
+  template:
+    metadata:
+      labels:
+        app: postgres-order
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:18-alpine
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              valueFrom:
+                configMapKeyRef:
+                  name: postgres-order-config
+                  key: POSTGRES_DB
+            - name: POSTGRES_USER
+              valueFrom:
+                configMapKeyRef:
+                  name: postgres-order-config
+                  key: POSTGRES_USER
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-order-secret
+                  key: POSTGRES_PASSWORD
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql
+          startupProbe:
+            exec:
+              command: ["pg_isready", "-U", "bookstore", "-d", "order_db"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 10
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "bookstore", "-d", "order_db"]
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "bookstore", "-d", "order_db"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: postgres-order-data
+---
+# Service: ClusterIP
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-order
+  namespace: bookstore
+  labels:
+    app: postgres-order
+spec:
+  type: ClusterIP
+  selector:
+    app: postgres-order
+  ports:
+    - port: 5432
+      targetPort: 5432
+      protocol: TCP

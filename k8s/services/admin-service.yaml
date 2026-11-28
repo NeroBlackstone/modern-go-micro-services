@@ -1,0 +1,134 @@
+# admin-service Deployment + Service
+---
+# Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: admin-service
+  namespace: bookstore
+  labels:
+    app: admin-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: admin-service
+  template:
+    metadata:
+      labels:
+        app: admin-service
+      annotations:
+        # 配置变更技巧：哈希注解变化 → 自动滚动更新（见 docs/day16）
+        checksum/admin-config: "PLACEHOLDER"
+        checksum/admin-secret: "PLACEHOLDER"
+    spec:
+      containers:
+        - name: admin-service
+          image: bookstore-admin-service:latest
+          imagePullPolicy: Never  # k3d 使用本地镜像，不从远程拉取
+          ports:
+            - name: http
+              containerPort: 8084
+              protocol: TCP
+          env:
+            # 从 ConfigMap 注入非敏感配置（与 order-service 共享 postgres-order）
+            - name: DATABASE_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: admin-config
+                  key: DATABASE_HOST
+            - name: DATABASE_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: admin-config
+                  key: DATABASE_PORT
+            - name: DATABASE_USER
+              valueFrom:
+                configMapKeyRef:
+                  name: admin-config
+                  key: DATABASE_USER
+            - name: DATABASE_DBNAME
+              valueFrom:
+                configMapKeyRef:
+                  name: admin-config
+                  key: DATABASE_DBNAME
+            - name: DATABASE_SSLMODE
+              valueFrom:
+                configMapKeyRef:
+                  name: admin-config
+                  key: DATABASE_SSLMODE
+            - name: GIN_MODE
+              valueFrom:
+                configMapKeyRef:
+                  name: admin-config
+                  key: GIN_MODE
+            - name: LOG_LEVEL
+              valueFrom:
+                configMapKeyRef:
+                  name: admin-config
+                  key: LOG_LEVEL
+            # 从 Secret 注入敏感配置
+            - name: DATABASE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: admin-secret
+                  key: DATABASE_PASSWORD
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: admin-secret
+                  key: JWT_SECRET
+            # K8s 中不需要的配置，置空即禁用
+            - name: VAULT_ADDR
+              value: ""
+            - name: VAULT_TOKEN
+              value: ""
+            - name: VAULT_KV_PATH
+              value: ""
+          # admin-service 只依赖 postgres-order（代码未连接 RabbitMQ）
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8084
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8084
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8084
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+---
+# Service: ClusterIP（对外测试用 kubectl port-forward）
+apiVersion: v1
+kind: Service
+metadata:
+  name: admin-service
+  namespace: bookstore
+  labels:
+    app: admin-service
+spec:
+  type: ClusterIP
+  selector:
+    app: admin-service
+  ports:
+    - name: http
+      port: 8084
+      targetPort: 8084
+      protocol: TCP

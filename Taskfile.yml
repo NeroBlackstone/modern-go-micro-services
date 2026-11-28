@@ -93,6 +93,10 @@ tasks:
     desc: Test K8s deployment
     cmd: bash scripts/k8s-deploy.sh test
 
+  k8s-pf:
+    desc: Port-forward order/admin/book services to localhost
+    cmd: bash scripts/k8s-deploy.sh port-forward
+
   k8s-delete:
     desc: Delete K8s cluster
     cmd: bash scripts/k8s-deploy.sh delete

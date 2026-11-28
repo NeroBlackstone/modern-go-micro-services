@@ -1,0 +1,22 @@
+# order-service 非敏感配置
+# 键名与 internal/order/config/config.go 中 configenv 覆盖的环境变量一一对应：
+# 环境变量存在且非空时覆盖镜像内 configs/order-service.yaml 的值
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: order-config
+  namespace: bookstore
+data:
+  # 数据库配置（postgres-order 是 K8s Service 名，DNS 自动解析）
+  DATABASE_HOST: "postgres-order"
+  DATABASE_PORT: "5432"
+  DATABASE_USER: "bookstore"
+  DATABASE_DBNAME: "order_db"
+  DATABASE_SSLMODE: "disable"
+  # RabbitMQ 配置（order-service 启动硬依赖）
+  RABBITMQ_HOST: "rabbitmq"
+  RABBITMQ_PORT: "5672"
+  RABBITMQ_USER: "guest"
+  # 服务配置
+  GIN_MODE: "debug"
+  LOG_LEVEL: "info"
