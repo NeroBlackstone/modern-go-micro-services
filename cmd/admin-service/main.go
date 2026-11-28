@@ -5,10 +5,8 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"time"
 
 	"modern-micro-services/internal/admin/handler"
-	"modern-micro-services/internal/discovery"
 	"modern-micro-services/internal/metrics"
 	"modern-micro-services/internal/middleware"
 	"modern-micro-services/internal/order/config"
@@ -91,24 +89,6 @@ func main() {
 		logger.Fatal("failed to migrate database", zap.Error(err))
 	}
 	logger.Info("database migration completed")
-
-	// 初始化 Consul 服务发现
-	registry, err := discovery.NewRegistry(cfg.Consul.Addr, logger)
-	if err != nil {
-		logger.Fatal("failed to create consul registry", zap.Error(err))
-	}
-
-	// 注册服务到 Consul
-	reg := &discovery.ServiceRegistration{
-		ServiceName: "admin-service",
-		Address:     "admin-service",
-		Port:        cfg.Server.Port,
-		Tags:        []string{"admin"},
-	}
-	if err := registry.Register(reg, 30*time.Second); err != nil {
-		logger.Fatal("failed to register admin-service", zap.Error(err))
-	}
-	defer registry.Deregister("admin-service")
 
 	// 初始化各层
 	orderRepo := repository.NewOrderRepository(db)

@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 
+	"modern-micro-services/internal/configenv"
+
 	"github.com/spf13/viper"
 )
 
@@ -16,7 +18,6 @@ type Config struct {
 	Vault       VaultConfig        `mapstructure:"vault"`
 	Tracing     TracingConfig      `mapstructure:"tracing"`
 	Log         LogConfig          `mapstructure:"log"`
-	Consul      ConsulConfig       `mapstructure:"consul"`
 }
 
 type TracingConfig struct {
@@ -53,10 +54,6 @@ type JWTConfig struct {
 
 type LogConfig struct {
 	Level string `mapstructure:"level"`
-}
-
-type ConsulConfig struct {
-	Addr string `mapstructure:"addr"`
 }
 
 type KratosConfig struct {
@@ -99,6 +96,23 @@ func Load(path string) (*Config, error) {
 	if err := viper.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("unmarshal config: %w", err)
 	}
+
+	// 环境变量覆盖（K8s ConfigMap/Secret 注入优先）
+	configenv.Str("DATABASE_HOST", &cfg.Database.Host)
+	configenv.Int("DATABASE_PORT", &cfg.Database.Port)
+	configenv.Str("DATABASE_USER", &cfg.Database.User)
+	configenv.Str("DATABASE_PASSWORD", &cfg.Database.Password)
+	configenv.Str("DATABASE_DBNAME", &cfg.Database.DBName)
+	configenv.Str("DATABASE_SSLMODE", &cfg.Database.SSLMode)
+	configenv.Str("RABBITMQ_HOST", &cfg.RabbitMQ.Host)
+	configenv.Int("RABBITMQ_PORT", &cfg.RabbitMQ.Port)
+	configenv.Str("RABBITMQ_USER", &cfg.RabbitMQ.User)
+	configenv.Str("RABBITMQ_PASSWORD", &cfg.RabbitMQ.Password)
+	configenv.Str("JWT_SECRET", &cfg.JWT.Secret)
+	configenv.Str("SERVICE_AUTH_SECRET", &cfg.ServiceAuth.SharedSecret)
+	configenv.Str("SERVICE_AUTH_SERVICE_NAME", &cfg.ServiceAuth.ServiceName)
+	configenv.Str("LOG_LEVEL", &cfg.Log.Level)
+	configenv.Str("GIN_MODE", &cfg.Server.Mode)
 
 	return &cfg, nil
 }

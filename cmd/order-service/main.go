@@ -7,7 +7,6 @@ import (
 	"os"
 	"time"
 
-	"modern-micro-services/internal/discovery"
 	"modern-micro-services/internal/metrics"
 	"modern-micro-services/internal/middleware"
 	"modern-micro-services/internal/order/client"
@@ -28,7 +27,6 @@ import (
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/resolver"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
@@ -126,18 +124,6 @@ func main() {
 	}
 	defer producer.Close()
 
-	// 初始化 Consul 服务发现
-	registry, err := discovery.NewRegistry(cfg.Consul.Addr, logger)
-	if err != nil {
-		logger.Fatal("failed to create consul registry", zap.Error(err))
-	}
-
-	// 创建 Consul resolver builder
-	consulBuilder := discovery.NewConsulResolverBuilder(registry, logger)
-
-	// 注册自定义 resolver 到 gRPC
-	resolver.Register(consulBuilder)
-
 	// ========== 初始化容错组件 ==========
 
 	// 为 book-service 创建熔断器
@@ -172,10 +158,11 @@ func main() {
 		TTL:           serviceAuthTTL,
 	}
 
-	// ========== 初始化 gRPC clients，使用 consul:/// 服务名 进行服务发现 ==========
+	// ========== 初始化 gRPC clients，使用 K8s DNS 服务发现 ==========
+	// 在 K8s 中，服务名自动解析为 ClusterIP，同命名空间内直接用服务名
 	// 拦截器链：Tracing → ServiceAuth → CircuitBreaker → Retry → RateLimiter
 	bookConn, err := grpc.NewClient(
-		"consul:///book-service",
+		"book-service:9092",
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultServiceConfig(`{"loadBalancingConfig":[{"round_robin":{}}]}`),
 		grpc.WithChainUnaryInterceptor(
@@ -187,7 +174,7 @@ func main() {
 		),
 	)
 	if err != nil {
-		logger.Fatal("failed to connect to book-service via consul", zap.Error(err))
+		logger.Fatal("failed to connect to book-service", zap.Error(err))
 	}
 	bookClient := client.NewBookClientFromConn(bookConn, logger)
 

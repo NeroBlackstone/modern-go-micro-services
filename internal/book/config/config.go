@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 
+	"modern-micro-services/internal/configenv"
+
 	"github.com/spf13/viper"
 )
 
@@ -14,7 +16,6 @@ type Config struct {
 	Vault       VaultConfig        `mapstructure:"vault"`
 	Tracing     TracingConfig      `mapstructure:"tracing"`
 	Log         LogConfig          `mapstructure:"log"`
-	Consul      ConsulConfig       `mapstructure:"consul"`
 }
 
 type TracingConfig struct {
@@ -49,10 +50,6 @@ type LogConfig struct {
 	Level string `mapstructure:"level"`
 }
 
-type ConsulConfig struct {
-	Addr string `mapstructure:"addr"`
-}
-
 type ServiceAuthConfig struct {
 	SharedSecret string `mapstructure:"shared_secret"`
 	ServiceName  string `mapstructure:"service_name"`
@@ -81,6 +78,21 @@ func Load(path string) (*Config, error) {
 	if err := viper.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("unmarshal config: %w", err)
 	}
+
+	// 环境变量覆盖（K8s ConfigMap/Secret 注入优先）
+	configenv.Str("DATABASE_HOST", &cfg.Database.Host)
+	configenv.Int("DATABASE_PORT", &cfg.Database.Port)
+	configenv.Str("DATABASE_USER", &cfg.Database.User)
+	configenv.Str("DATABASE_PASSWORD", &cfg.Database.Password)
+	configenv.Str("DATABASE_DBNAME", &cfg.Database.DBName)
+	configenv.Str("DATABASE_SSLMODE", &cfg.Database.SSLMode)
+	configenv.Str("REDIS_HOST", &cfg.Redis.Host)
+	configenv.Int("REDIS_PORT", &cfg.Redis.Port)
+	configenv.Int("REDIS_DB", &cfg.Redis.DB)
+	configenv.Str("SERVICE_AUTH_SECRET", &cfg.ServiceAuth.SharedSecret)
+	configenv.Str("SERVICE_AUTH_SERVICE_NAME", &cfg.ServiceAuth.ServiceName)
+	configenv.Str("LOG_LEVEL", &cfg.Log.Level)
+	configenv.Str("GIN_MODE", &cfg.Server.Mode)
 
 	return &cfg, nil
 }

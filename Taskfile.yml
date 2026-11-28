@@ -1,0 +1,104 @@
+version: '3'
+
+vars:
+  BIN_DIR: bin
+
+tasks:
+  default:
+    desc: Show available commands
+    cmd: task --list
+
+  # ==================== Proto ====================
+  proto:
+    desc: Generate protobuf Go code
+    cmds:
+      - mkdir -p gen/bookstore/user/v1 gen/bookstore/book/v1
+      - |
+        protoc --go_out=. --go_opt=Mproto/bookstore/user/v1/user.proto=modern-micro-services/gen/bookstore/user/v1 \
+          --go_opt=Mproto/bookstore/book/v1/book.proto=modern-micro-services/gen/bookstore/book/v1 \
+          --go-grpc_out=. --go-grpc_opt=Mproto/bookstore/user/v1/user.proto=modern-micro-services/gen/bookstore/user/v1 \
+          --go-grpc_opt=Mproto/bookstore/book/v1/book.proto=modern-micro-services/gen/bookstore/book/v1 \
+          proto/bookstore/user/v1/user.proto \
+          proto/bookstore/book/v1/book.proto
+    silent: false
+
+  # ==================== Build ====================
+  build:
+    desc: Build all services
+    deps:
+      - build-admin
+      - build-book
+      - build-order
+
+  build-admin:
+    desc: Build admin-service
+    cmd: go build -o {{.BIN_DIR}}/admin-service ./cmd/admin-service
+    sources:
+      - cmd/admin-service/**/*.go
+      - internal/**/*.go
+    generates:
+      - '{{.BIN_DIR}}/admin-service'
+
+  build-book:
+    desc: Build book-service
+    cmd: go build -o {{.BIN_DIR}}/book-service ./cmd/book-service
+    sources:
+      - cmd/book-service/**/*.go
+      - internal/**/*.go
+    generates:
+      - '{{.BIN_DIR}}/book-service'
+
+  build-order:
+    desc: Build order-service
+    cmd: go build -o {{.BIN_DIR}}/order-service ./cmd/order-service
+    sources:
+      - cmd/order-service/**/*.go
+      - internal/**/*.go
+    generates:
+      - '{{.BIN_DIR}}/order-service'
+
+  # ==================== Docker ====================
+  docker-up:
+    desc: Start all services with Docker
+    cmd: docker compose up --build -d
+    silent: false
+
+  docker-down:
+    desc: Stop all services
+    cmd: docker compose down
+
+  docker-logs:
+    desc: View service logs
+    cmd: docker compose logs -f
+
+  # ==================== Test ====================
+  test:
+    desc: Run all tests
+    cmd: go test ./...
+
+  # ==================== Kubernetes ====================
+  k8s-deploy:
+    desc: Create cluster and deploy to k3d
+    cmd: bash scripts/k8s-deploy.sh deploy
+
+  k8s-status:
+    desc: View K8s deployment status
+    cmd: bash scripts/k8s-deploy.sh status
+
+  k8s-logs:
+    desc: "View K8s logs - usage: task k8s-logs SERVICE_NAME"
+    cmd: bash scripts/k8s-deploy.sh logs {{.CLI_ARGS}}
+
+  k8s-test:
+    desc: Test K8s deployment
+    cmd: bash scripts/k8s-deploy.sh test
+
+  k8s-delete:
+    desc: Delete K8s cluster
+    cmd: bash scripts/k8s-deploy.sh delete
+
+  # ==================== Clean ====================
+  clean:
+    desc: Remove build artifacts
+    cmd: rm -rf {{.BIN_DIR}}/
+    silent: false
