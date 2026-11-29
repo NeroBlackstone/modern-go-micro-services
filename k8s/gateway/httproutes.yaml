@@ -1,0 +1,64 @@
+# Day 17: 按 hostname 把流量分发到 order / admin
+# 访问方式（本机 hosts 或 curl -H）：
+#   curl http://order.bookstore.local/health   → order-service:8080
+#   curl http://admin.bookstore.local/health   → admin-service:8084
+#
+# book-service 暂不过网关：它是 gRPC（9092）+ metrics（9093），
+# 走 Gateway 需要 GRPCRoute（experimental channel），仍用 task k8s-pf 调试。
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: order-route
+  namespace: bookstore
+spec:
+  parentRefs:
+    - name: bookstore-gateway
+  hostnames:
+    - order.bookstore.local
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      # CORS 在网关（Envoy）统一处理：预检 OPTIONS 在此短路，
+      # 不打到后端，服务零改造。要限定前端源时把 "*" 换成具体
+      # 源（如 http://localhost:5173）并设 allowCredentials: true。
+      filters:
+        - type: CORS
+          cors:
+            allowOrigins:
+              - "*"
+            allowMethods: [GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS]
+            allowHeaders: [Origin, Content-Type, Accept, Authorization]
+            maxAge: 86400
+      backendRefs:
+        - name: order-service
+          port: 8080
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: admin-route
+  namespace: bookstore
+spec:
+  parentRefs:
+    - name: bookstore-gateway
+  hostnames:
+    - admin.bookstore.local
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      filters:
+        - type: CORS
+          cors:
+            allowOrigins:
+              - "*"
+            allowMethods: [GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS]
+            allowHeaders: [Origin, Content-Type, Accept, Authorization]
+            maxAge: 86400
+      backendRefs:
+        - name: admin-service
+          port: 8084

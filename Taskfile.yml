@@ -78,7 +78,7 @@ tasks:
 
   # ==================== Kubernetes ====================
   k8s-deploy:
-    desc: Create cluster and deploy to k3d
+    desc: Create Cilium k3d cluster and deploy (Gateway API entry)
     cmd: bash scripts/k8s-deploy.sh deploy
 
   k8s-status:
@@ -86,16 +86,20 @@ tasks:
     cmd: bash scripts/k8s-deploy.sh status
 
   k8s-logs:
-    desc: "View K8s logs - usage: task k8s-logs SERVICE_NAME"
+    desc: "View K8s logs - usage: task k8s-logs SERVICE_NAME (cilium/hubble-* also supported)"
     cmd: bash scripts/k8s-deploy.sh logs {{.CLI_ARGS}}
 
   k8s-test:
-    desc: Test K8s deployment
+    desc: Test Gateway entry and service health
     cmd: bash scripts/k8s-deploy.sh test
 
   k8s-pf:
-    desc: Port-forward order/admin/book services to localhost
+    desc: Port-forward book gRPC (order/admin go through Gateway :80)
     cmd: bash scripts/k8s-deploy.sh port-forward
+
+  k8s-hubble:
+    desc: Check Hubble UI at localhost:12000 (NodePort, no forward needed)
+    cmd: bash scripts/k8s-deploy.sh hubble
 
   k8s-delete:
     desc: Delete K8s cluster

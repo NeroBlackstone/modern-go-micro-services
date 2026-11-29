@@ -110,6 +110,7 @@ data:
   RABBITMQ_USER: "guest"
   GIN_MODE: "debug"
   LOG_LEVEL: "info"
+  SERVICE_AUTH_SERVICE_NAME: "order-service"
 ```
 
 新建 `k8s/config/order-secret.yaml`：
@@ -129,7 +130,7 @@ stringData:
 
 **为什么这样写？**
 
-- 键名 = `internal/order/config/config.go` 里 `configenv.Str/Int` 读取的环境变量名，**一一对应**，多一个少一个都不生效
+- 键名 = `internal/order/config/config.go` 里 `configenv.Str/Int` 读取的环境变量名；**本文件 + order-secret 合起来覆盖 configenv 的全部 15 个注入点**（6×DATABASE + 4×RABBITMQ + JWT_SECRET + SERVICE_AUTH_SECRET + SERVICE_AUTH_SERVICE_NAME + LOG_LEVEL + GIN_MODE），缺一个就只能靠镜像内 YAML 默认值兜底
 - `SERVICE_AUTH_SECRET` 与 book-secret **必须同值**：order 调 book 的 gRPC 拦截器用它签/验 JWT（Day 13），两边不一致直接 `Unauthenticated`
 - `JWT_SECRET` 沿用配置文件默认值——让测试文档能本地签发 token（见 04 篇）
 - Kratos 三个 URL 配置项**不注入**：`cmd/order-service/main.go` 运行时并不使用它们（身份验证由 JWT 中间件完成）
@@ -189,7 +190,7 @@ spec:
           ports:
             - { name: http, containerPort: 8080 }
           env:
-            # ConfigMap: DATABASE_* / RABBITMQ_* / GIN_MODE / LOG_LEVEL（逐键）
+            # ConfigMap: DATABASE_* / RABBITMQ_* / GIN_MODE / LOG_LEVEL / SERVICE_AUTH_SERVICE_NAME（逐键）
             # Secret:    DATABASE_PASSWORD / RABBITMQ_PASSWORD / JWT_SECRET / SERVICE_AUTH_SECRET
             - name: VAULT_ADDR
               value: ""          # ← 置空即禁用 Vault（vaultclient 见空返回 nil）

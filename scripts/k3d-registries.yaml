@@ -1,0 +1,18 @@
+# k3s 容器内 containerd 的镜像加速配置
+# （k3d cluster create --registry-config scripts/k3d-registries.yaml 使用）
+#
+# 为什么需要：宿主机 docker daemon 的加速器（docker info → Registry Mirrors）
+# 只作用于宿主机；k3d 节点里的 containerd 是独立配置，不配的话
+# pause/coredns 等 docker.io 镜像在节点内直连超时（DNS 污染），
+# 所有 Pod 会永远卡在 FailedCreatePodSandBox。
+# quay.io（Cilium/Hubble 镜像所在）同样不稳——节点内直连被 connection reset，
+# 走 daocloud 的 quay 镜像源。
+mirrors:
+  docker.io:
+    endpoint:
+      - "https://docker.1ms.run"
+      - "https://docker.xuanyuan.me"
+      - "https://docker.m.daocloud.io"
+  quay.io:
+    endpoint:
+      - "https://quay.m.daocloud.io"

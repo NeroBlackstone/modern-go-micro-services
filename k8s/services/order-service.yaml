@@ -85,6 +85,11 @@ spec:
                 configMapKeyRef:
                   name: order-config
                   key: LOG_LEVEL
+            - name: SERVICE_AUTH_SERVICE_NAME
+              valueFrom:
+                configMapKeyRef:
+                  name: order-config
+                  key: SERVICE_AUTH_SERVICE_NAME
             # 从 Secret 注入敏感配置
             - name: DATABASE_PASSWORD
               valueFrom:

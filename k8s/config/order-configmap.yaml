@@ -20,3 +20,4 @@ data:
   # 服务配置
   GIN_MODE: "debug"
   LOG_LEVEL: "info"
+  SERVICE_AUTH_SERVICE_NAME: "order-service"
