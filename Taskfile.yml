@@ -101,6 +101,10 @@ tasks:
     desc: Check Hubble UI at localhost:12000 (NodePort, no forward needed)
     cmd: bash scripts/k8s-deploy.sh hubble
 
+  k8s-load:
+    desc: "HPA load test - usage: task k8s-load [concurrency] [seconds] (default 30 60)"
+    cmd: bash scripts/k8s-load.sh {{.CLI_ARGS}}
+
   k8s-delete:
     desc: Delete K8s cluster
     cmd: bash scripts/k8s-deploy.sh delete

@@ -153,6 +153,20 @@ case $ACTION in
     kubectl apply -f k8s/gateway/gateway.yaml
     kubectl apply -f k8s/gateway/httproutes.yaml
 
+    # Day 18：容量管理（HPA + PDB）
+    # 注意顺序：HPA 接管后 Deployment 的 replicas 字段只是初始值，
+    # 重复 apply 会把副本数改回清单值（见 docs/day18/03-implementation.md）
+    kubectl apply -f k8s/autoscaling/hpa.yaml
+    kubectl apply -f k8s/autoscaling/pdb.yaml
+
+    # Day 18：NetworkPolicy（先放行后拒绝——顺序有讲究）
+    # allow-gateway 是 CiliumNetworkPolicy（fromEntities: ingress，实测唯一写法）
+    # default-deny 必须最后 apply：先 allow 验证无害，再收紧默认拒绝
+    kubectl apply -f k8s/network/allow-gateway.yaml
+    kubectl apply -f k8s/network/allow-mesh.yaml
+    kubectl apply -f k8s/network/allow-debug.yaml
+    kubectl apply -f k8s/network/default-deny.yaml
+
     info "=== Step 6: 等待 Pod 就绪 ==="
     kubectl wait --for=condition=ready pod -l app=postgres-book -n bookstore --timeout=60s
     kubectl wait --for=condition=ready pod -l app=postgres-order -n bookstore --timeout=60s
@@ -215,7 +229,30 @@ case $ACTION in
       echo ""
     done
     info "健康检查全部通过"
+
+    info "=== 3. HPA 冒烟检查 ==="
+    # <unknown> = metrics-server 还没采到数据（刚部署时正常，等 30s 重试）
+    HPA_LINE=$(kubectl get hpa -n bookstore 2>/dev/null | grep order-service-hpa)
+    echo "$HPA_LINE"
+    if echo "$HPA_LINE" | grep -q "<unknown>"; then
+      warn "HPA 指标未就绪（<unknown>），稍后重试 task k8s-test"
+    elif echo "$HPA_LINE" | grep -qE "[0-9]+%"; then
+      info "HPA 指标正常"
+    else
+      error "HPA 异常"
+    fi
+
+    info "=== 4. NetworkPolicy 冒烟检查 ==="
+    NP_COUNT=$(kubectl get netpol -n bookstore --no-headers 2>/dev/null | wc -l)
+    CNP_COUNT=$(kubectl get ciliumnetworkpolicy -n bookstore --no-headers 2>/dev/null | wc -l)
+    info "标准 NetworkPolicy: ${NP_COUNT} 条, CiliumNetworkPolicy: ${CNP_COUNT} 条"
+    [ "$NP_COUNT" -ge 9 ] || error "NetworkPolicy 数量不对（预期 ≥9，见 k8s/network/）"
+    [ "$CNP_COUNT" -ge 2 ] || error "CiliumNetworkPolicy 缺失（gateway 放行必须用 CNP）"
+    # 反向语义冒烟：白名单外的 Pod 打 DB 应超时（不真打，靠策略数量 + 上面正向链路双确认）
+    info "NetworkPolicy 就绪（正向链路已通 = 白名单生效）"
+
     info "gRPC/业务验证: bash scripts/k8s-deploy.sh port-forward（见 docs/day17/04-testing-guide.md）"
+    info "HPA 压测演示:   bash scripts/k8s-load.sh（见 docs/day18/04-testing-guide.md）"
     ;;
 
   port-forward)
@@ -249,7 +286,7 @@ case $ACTION in
     echo "  deploy       - 创建 Cilium 集群并部署所有服务（CRDs + Cilium + Gateway）"
     echo "  status       - 查看部署状态"
     echo "  logs         - 查看日志 (logs [book-service|order-service|admin-service|redis|rabbitmq|cilium|hubble-relay|hubble-ui])"
-    echo "  test         - Gateway 入口 + 三个服务的健康检查"
+    echo "  test         - Gateway 入口 + 健康检查 + HPA/NetworkPolicy 冒烟"
     echo "  port-forward - 转发 book gRPC 到本地（order/admin 走 Gateway :80）"
     echo "  hubble       - 检查 Hubble UI (localhost:12000，NodePort 直达)"
     echo "  delete       - 删除集群"

@@ -96,10 +96,11 @@ spec:
             initialDelaySeconds: 10
             periodSeconds: 5
             timeoutSeconds: 5
+          # Day 18：requests = limits → Guaranteed QoS，节点压力下最后被驱逐
           resources:
             requests:
-              cpu: 100m
-              memory: 256Mi
+              cpu: "1"
+              memory: 512Mi
             limits:
               cpu: "1"
               memory: 512Mi

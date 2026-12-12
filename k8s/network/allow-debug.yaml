@@ -1,0 +1,125 @@
+# 调试探针与 port-forward 通道
+# Day 18 · 见 docs/day18/02-architecture.md
+#
+# 两个来源要放行：
+#   1. kubelet 健康检查：源身份是 host（节点 IP / host 身份），
+#      Cilium 对 host→pod 探针通常默认豁免——但 default-deny 后必须实测确认。
+#      若实测不豁免，本文件的 ipBlock 就是保命规则。
+#   2. kubectl port-forward：kubelet 代发，同样走 host 身份。
+#      覆盖三个调试端口：book 9092/9093、rabbitmq 15672（管理台）。
+---
+# kubelet 探针 + port-forward → order (8080)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-host-to-order
+  namespace: bookstore
+spec:
+  podSelector:
+    matchLabels:
+      app: order-service
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: 10.42.0.0/16   # Pod 网段里的 host 身份流量 / 节点侧来源
+        - ipBlock:
+            cidr: 172.19.0.0/16  # k3d 节点网段（kubelet 探针实际源 IP）
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+# kubelet 探针 + port-forward → admin (8084)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-host-to-admin
+  namespace: bookstore
+spec:
+  podSelector:
+    matchLabels:
+      app: admin-service
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: 10.42.0.0/16
+        - ipBlock:
+            cidr: 172.19.0.0/16
+      ports:
+        - protocol: TCP
+          port: 8084
+---
+# kubelet TCP 探针 + port-forward → book (9092 gRPC / 9093 metrics)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-host-to-book
+  namespace: bookstore
+spec:
+  podSelector:
+    matchLabels:
+      app: book-service
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: 10.42.0.0/16
+        - ipBlock:
+            cidr: 172.19.0.0/16
+      ports:
+        - protocol: TCP
+          port: 9092
+        - protocol: TCP
+          port: 9093
+---
+# port-forward → rabbitmq 管理台 (15672)；5672 只给 order（allow-mesh）
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-host-to-rabbitmq-debug
+  namespace: bookstore
+spec:
+  podSelector:
+    matchLabels:
+      app: rabbitmq
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: 10.42.0.0/16
+        - ipBlock:
+            cidr: 172.19.0.0/16
+      ports:
+        - protocol: TCP
+          port: 15672
+---
+# kubelet 探针 → postgres / redis（liveness tcpSocket）
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-host-to-datastores
+  namespace: bookstore
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values: [postgres-book, postgres-order, redis]
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: 10.42.0.0/16
+        - ipBlock:
+            cidr: 172.19.0.0/16
+      ports:
+        - protocol: TCP
+          port: 5432
+        - protocol: TCP
+          port: 6379

@@ -141,10 +141,13 @@ spec:
             initialDelaySeconds: 5
             periodSeconds: 5
             timeoutSeconds: 5
+          # Day 18 资源进阶：requests 是调度份额 + HPA 利用率分母，上调一档
+          # 给 HPA 更合理的基数（100m 时 30 并发压测就 75%，太敏感）。
+          # requests < limits → 仍是 Burstable（服务允许突发，合理）。
           resources:
             requests:
-              cpu: 100m
-              memory: 128Mi
+              cpu: 150m
+              memory: 192Mi
             limits:
               cpu: 500m
               memory: 256Mi
