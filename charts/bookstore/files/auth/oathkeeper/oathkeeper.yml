@@ -1,0 +1,104 @@
+# Ory Oathkeeper - API 认证代理配置（Day 21 自 configs/oathkeeper 收编，见 03 篇）
+# 与 Compose 存档的差异（rules.json 的差异见同目录 rules.json.README）：
+#   1. jwks_url 指向 jwks.json——内容由模板从 order.secret.JWT_SECRET 派生（HS256）。
+#      存档的 RSA/RS256 与 order 侧 JWTAuth 的 HMAC 验签结构性不匹配（Day 10 遗留，
+#      RS256 token 进 HMAC 校验必 401），本副本按 day13 文档声明的 HMAC 设计修正。
+#   2. authorizer：keto_engine_acp_ory（遗留 API，现代 Keto 已移除 → 404）迁为
+#      remote_json 直调 /relation-tuples/check（见 02 篇决策 7、03 篇坑 5）。
+#   3. preserve_path 保持 true 的语义澄清注释（false 会用原始路径覆盖 check URL——坑 4）。
+# 文档: https://www.ory.sh/oathkeeper/docs/configuration
+
+version: "v0.40.9"
+
+serve:
+  proxy:
+    port: 4456
+  api:
+    port: 4455
+
+errors:
+  fallback:
+    - json
+  handlers:
+    json:
+      enabled: true
+      config:
+        verbose: true
+    redirect:
+      enabled: true
+      config:
+        to: http://localhost:4455/login
+
+access_rules:
+  repositories:
+    - file:///etc/config/oathkeeper/rules.json
+
+authenticators:
+  cookie_session:
+    enabled: true
+    config:
+      check_session_url: http://kratos:4433/sessions/whoami
+      preserve_path: true   # true=保留 check_session_url 自己的路径（false 会用原始请求路径覆盖！Day21坑4）
+      subject_from: identity.id
+      extra_from: identity.traits
+      only:
+        - ory_kratos_session
+
+  bearer_token:
+    enabled: true
+    config:
+      check_session_url: http://kratos:4433/sessions/whoami
+      preserve_path: true   # true=保留 check_session_url 自己的路径（false 会用原始请求路径覆盖！Day21坑4）
+      subject_from: identity.id
+      extra_from: identity.traits
+
+  noop:
+    enabled: true
+
+authorizers:
+  allow:
+    enabled: true
+  deny:
+    enabled: true
+  # Day 21 实测（坑 5）：keto_engine_acp_ory 调的是遗留 API
+  #   POST {base}/engines/acp/ory/{flavor}/allowed
+  # 现代 Keto（v26）已移除该路径 → 404 → 授权链必 500。
+  # 改用 remote_json 直调现代 Check API（200=放行 / 403=拒绝，语义恰好对齐）：
+  #   POST http://keto:4466/relation-tuples/check
+  # 规则级 payload 模板见 rules.json（每条规则自己的 namespace/relation 映射）。
+  # retry 必填：Config() 对 c.Retry 直接解引用，缺了启动即 panic。
+  remote_json:
+    enabled: true
+    config:
+      # schema 必填（缺 remote/payload 启动即 fatal，Day 21 坑 6）——
+      # 这里放全局默认，rules.json 每条规则按自己的 namespace/relation 覆盖
+      remote: http://keto:4466/relation-tuples/check
+      payload: '{"namespace":"Order","object":"*","relation":"viewers","subject_id":"{{ .Subject }}"}'
+      retry:
+        max_delay: 100ms
+        give_up_after: 1s
+
+mutators:
+  id_token:
+    enabled: true
+    config:
+      claims: |
+        {
+          "iss": "https://bookstore.example.com",
+          "aud": "bookstore-api",
+          "email": "{{ print .Extra.email }}",
+          "username": "{{ print .Extra.username }}"
+        }
+      jwks_url: file:///etc/config/oathkeeper-secrets/jwks.json
+      issuer_url: http://localhost:4455
+
+  header:
+    enabled: true
+    config:
+      headers:
+        X-User-ID: "{{ print .Extra.id }}"
+        X-User-Email: "{{ print .Extra.email }}"
+        X-User-Username: "{{ print .Extra.username }}"
+
+  noop:
+    enabled: true

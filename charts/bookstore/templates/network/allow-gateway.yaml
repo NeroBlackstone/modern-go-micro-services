@@ -1,4 +1,4 @@
-# 放行 Gateway 入口流量 → order/admin
+# 放行 Gateway 入口流量 → oathkeeper（Day 21 改道）
 # 原 k8s/network/allow-gateway.yaml，Day 19 收编（Day 18 决策实测定案）
 #
 # 关键发现（Day 18 三组对照实验，以 Hubble verdict 为准）：
@@ -9,43 +9,29 @@
 #
 # CNP 与标准 NP 是"叠加"语义——任一策略放行即放行，
 # 所以本文件只补 gateway 这一路，其余照旧用标准 NP。
+#
+# Day 21（方案 A）：HTTPRoute backendRef 改指 oathkeeper:4456 后，
+# 网关不再直连 order/admin——原来的 allow-gateway-to-order/admin 两条 CNP
+# 随之删除（白名单跟着流量矩阵走，Day 18 原则）。网关 → 后端的第二跳
+# （oathkeeper → order/admin）是普通 Pod 身份，走 allow-mesh.yaml。
 {{- if .Values.networkPolicies.enabled }}
 ---
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
-  name: allow-gateway-to-order
+  name: allow-gateway-to-oathkeeper
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "bookstore.labels" (dict "root" . "name" "order-service") | nindent 4 }}
+    {{- include "bookstore.labels" (dict "root" . "name" "oathkeeper") | nindent 4 }}
 spec:
   endpointSelector:
     matchLabels:
-      app: order-service
+      app: oathkeeper
   ingress:
     - fromEntities:
         - ingress          # Gateway API 数据面 (cilium-envoy) 的保留身份
       toPorts:
         - ports:
-            - port: "8080"
-              protocol: TCP
----
-apiVersion: cilium.io/v2
-kind: CiliumNetworkPolicy
-metadata:
-  name: allow-gateway-to-admin
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "bookstore.labels" (dict "root" . "name" "admin-service") | nindent 4 }}
-spec:
-  endpointSelector:
-    matchLabels:
-      app: admin-service
-  ingress:
-    - fromEntities:
-        - ingress
-      toPorts:
-        - ports:
-            - port: "8084"
+            - port: "4456" # Proxy 端口（/decisions 的 4455 只给调试直测，走 allow-debug）
               protocol: TCP
 {{- end }}

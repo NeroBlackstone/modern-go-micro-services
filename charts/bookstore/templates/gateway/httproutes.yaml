@@ -2,6 +2,11 @@
 # 原 k8s/gateway/httproutes.yaml，Day 19 收编
 # hostname 由 .Values.domain 派生：order.{{ .Values.domain }}
 #
+# Day 21（方案 A）：backendRef 改指 oathkeeper:4456 反代——
+#   网关只做转发，认证/授权/mutator 由 Oathkeeper 按 rules.json 完成
+#   （对照：Compose 的 Traefik forwardauth 是"先问 /decisions 再自己转"，
+#    本栈 Cilium Gateway 无 ext-auth 挂点，语义等价的落法是让 Oathkeeper
+#    直接当第一跳反代，见 docs/day21/02 决策）
 # book-service 暂不过网关：它是 gRPC（9092）+ 健康检查（9093），
 # 走 Gateway 需要 GRPCRoute（experimental channel），仍用 task k8s-pf 调试。
 {{- if .Values.gateway.enabled }}
@@ -35,8 +40,8 @@ spec:
             allowHeaders: [Origin, Content-Type, Accept, Authorization]
             maxAge: 86400
       backendRefs:
-        - name: order-service
-          port: 8080
+        - name: oathkeeper       # Day 21: 反代第一跳，upstream 由 rules.json 决定
+          port: 4456
 {{- end }}
 ---
 {{- if .Values.admin.enabled }}
@@ -66,7 +71,7 @@ spec:
             allowHeaders: [Origin, Content-Type, Accept, Authorization]
             maxAge: 86400
       backendRefs:
-        - name: admin-service
-          port: 8084
+        - name: oathkeeper       # Day 21: 同 order，admin 路由也走反代
+          port: 4456
 {{- end }}
 {{- end }}

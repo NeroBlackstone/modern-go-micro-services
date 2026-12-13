@@ -1,0 +1,170 @@
+# Ory Kratos 身份管理（Day 21：自 Compose 栈迁移，原 compose.yml kratos-migrate + kratos）
+#
+# 与 Compose 的结构差异：
+#   · kratos-migrate 一次性服务 → 本 Deployment 的 initContainer（migrate sql up），
+#     DB 未就绪时 init 失败 → Pod 重启收敛，与业务服务"靠重启收敛"同哲学（Day 16）
+#   · ./configs/kratos 挂载 → ConfigMap（files/auth/kratos，Helm .Files.Get）
+{{- if .Values.kratos.enabled }}
+---
+# ConfigMap: 配置文件 + 非敏感配置（键名 = 环境变量名，Day 16 约定）
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kratos-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "kratos") | nindent 4 }}
+data:
+  {{- range $key, $value := .Values.kratos.config }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+  # 静态配置文件（源 configs/kratos，同源两份——见 files/auth/oathkeeper/rules.json.README 同步义务）
+  kratos.yml: |-
+{{ .Files.Get "files/auth/kratos/kratos.yml" | indent 4 }}
+  identity.schema.json: |-
+{{ .Files.Get "files/auth/kratos/identity.schema.json" | indent 4 }}
+  oidc.github.jsonnet: |-
+{{ .Files.Get "files/auth/kratos/oidc.github.jsonnet" | indent 4 }}
+  oidc.google.jsonnet: |-
+{{ .Files.Get "files/auth/kratos/oidc.google.jsonnet" | indent 4 }}
+  webhook_body.jsonnet: |-
+{{ .Files.Get "files/auth/kratos/webhook_body.jsonnet" | indent 4 }}
+---
+# Secret: 敏感配置（DSN 含库密码）
+apiVersion: v1
+kind: Secret
+metadata:
+  name: kratos-secret
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "kratos") | nindent 4 }}
+type: Opaque
+stringData:
+  {{- range $key, $value := .Values.kratos.secret }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+---
+# Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kratos
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: kratos
+    {{- include "bookstore.labels" (dict "root" . "name" "kratos") | nindent 4 }}
+spec:
+  replicas: {{ .Values.kratos.replicaCount }}
+  selector:
+    matchLabels:
+      app: kratos
+  template:
+    metadata:
+      labels:
+        app: kratos
+      annotations:
+        {{- include "bookstore.checksums" (dict "config" .Values.kratos.config "secret" .Values.kratos.secret) | nindent 8 }}
+        # 文件类配置不进 values，单独算哈希：改 files/auth/kratos/* → 滚动更新
+        checksum/files: {{ list
+            (.Files.Get "files/auth/kratos/kratos.yml")
+            (.Files.Get "files/auth/kratos/identity.schema.json")
+            (.Files.Get "files/auth/kratos/oidc.github.jsonnet")
+            (.Files.Get "files/auth/kratos/oidc.google.jsonnet")
+            (.Files.Get "files/auth/kratos/webhook_body.jsonnet")
+          | join "" | sha256sum | quote }}
+    spec:
+      # migrate 先行：postgres-kratos 未就绪则失败重启收敛（Day 16 同款）
+      initContainers:
+        - name: migrate
+          image: {{ .Values.kratos.image.repository }}:{{ .Values.kratos.image.tag }}
+          imagePullPolicy: {{ .Values.kratos.image.pullPolicy }}
+          args: ["migrate", "sql", "up", "-e", "--yes"]
+          env:
+            {{- range $name, $_ := .Values.kratos.secret }}
+            - name: {{ $name }}
+              valueFrom:
+                secretKeyRef:
+                  name: kratos-secret
+                  key: {{ $name }}
+            {{- end }}
+      containers:
+        - name: kratos
+          image: {{ .Values.kratos.image.repository }}:{{ .Values.kratos.image.tag }}
+          imagePullPolicy: {{ .Values.kratos.image.pullPolicy }}
+          args: ["serve", "-c", "/etc/config/kratos/kratos.yml", "--dev"]
+          ports:
+            - name: public
+              containerPort: 4433
+              protocol: TCP
+            - name: admin
+              containerPort: 4434
+              protocol: TCP
+          env:
+            {{- range $name, $_ := .Values.kratos.config }}
+            - name: {{ $name }}
+              valueFrom:
+                configMapKeyRef:
+                  name: kratos-config
+                  key: {{ $name }}
+            {{- end }}
+            {{- range $name, $_ := .Values.kratos.secret }}
+            - name: {{ $name }}
+              valueFrom:
+                secretKeyRef:
+                  name: kratos-secret
+                  key: {{ $name }}
+            {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/config/kratos
+          startupProbe:
+            httpGet:
+              path: /health/ready
+              port: 4433
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /health/alive
+              port: 4433
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 4433
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.kratos.resources | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: kratos-config
+---
+# Service: 公共 API（登录/注册/whoami）+ 管理 API
+apiVersion: v1
+kind: Service
+metadata:
+  name: kratos
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: kratos
+    {{- include "bookstore.labels" (dict "root" . "name" "kratos") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app: kratos
+  ports:
+    - name: public
+      port: 4433
+      targetPort: 4433
+      protocol: TCP
+    - name: admin
+      port: 4434
+      targetPort: 4434
+      protocol: TCP
+{{- end }}

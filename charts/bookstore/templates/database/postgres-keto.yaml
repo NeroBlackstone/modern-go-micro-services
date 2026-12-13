@@ -1,0 +1,136 @@
+# PostgreSQL for Keto（独立库，照 postgres-order 模式；Day 21 认证链迁移）
+# Compose 对照：compose.yml postgres-keto（host 端口 5437 仅 Compose 需要，K8s 不暴露）
+{{- if .Values.postgresKeto.enabled }}
+---
+# ConfigMap: 非敏感配置
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-keto-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "postgres-keto") | nindent 4 }}
+data:
+  {{- range $key, $value := .Values.postgresKeto.config }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+---
+# Secret: 敏感配置
+apiVersion: v1
+kind: Secret
+metadata:
+  name: postgres-keto-secret
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "postgres-keto") | nindent 4 }}
+type: Opaque
+stringData:
+  {{- range $key, $value := .Values.postgresKeto.secret }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+---
+# PersistentVolumeClaim: 持久化存储（helm uninstall 时保留）
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-keto-data
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "postgres-keto") | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: {{ .Values.postgresKeto.storage.size }}
+---
+# Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres-keto
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: postgres-keto
+    {{- include "bookstore.labels" (dict "root" . "name" "postgres-keto") | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres-keto
+  template:
+    metadata:
+      labels:
+        app: postgres-keto
+    spec:
+      containers:
+        - name: postgres
+          image: {{ .Values.postgresKeto.image.repository }}:{{ .Values.postgresKeto.image.tag }}
+          imagePullPolicy: {{ .Values.postgresKeto.image.pullPolicy }}
+          ports:
+            - containerPort: 5432
+          env:
+            {{- range $key, $_ := .Values.postgresKeto.config }}
+            - name: {{ $key }}
+              valueFrom:
+                configMapKeyRef:
+                  name: postgres-keto-config
+                  key: {{ $key }}
+            {{- end }}
+            {{- range $key, $_ := .Values.postgresKeto.secret }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-keto-secret
+                  key: {{ $key }}
+            {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql
+          startupProbe:
+            exec:
+              command: ["pg_isready", "-U", {{ .Values.postgresKeto.config.POSTGRES_USER | quote }}, "-d", {{ .Values.postgresKeto.config.POSTGRES_DB | quote }}]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 10
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", {{ .Values.postgresKeto.config.POSTGRES_USER | quote }}, "-d", {{ .Values.postgresKeto.config.POSTGRES_DB | quote }}]
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", {{ .Values.postgresKeto.config.POSTGRES_USER | quote }}, "-d", {{ .Values.postgresKeto.config.POSTGRES_DB | quote }}]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+          # Day 18：requests = limits → Guaranteed QoS
+          resources:
+            {{- toYaml .Values.postgresKeto.resources | nindent 12 }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: postgres-keto-data
+---
+# Service: ClusterIP
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-keto
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: postgres-keto
+    {{- include "bookstore.labels" (dict "root" . "name" "postgres-keto") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app: postgres-keto
+  ports:
+    - port: 5432
+      targetPort: 5432
+      protocol: TCP
+{{- end }}

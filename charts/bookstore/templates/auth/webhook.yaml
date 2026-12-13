@@ -1,0 +1,98 @@
+# 注册 webhook：Kratos 注册成功后把新用户写入 Keto Group:users
+# （Day 21 随认证链迁移——没有它，注册用户不在 users 组，
+#   Order:viewers 授权不通过，受保护路由 403。Compose 同款依赖。）
+{{- if .Values.webhook.enabled }}
+---
+# ConfigMap: 非敏感配置
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: webhook-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "webhook") | nindent 4 }}
+data:
+  {{- range $key, $value := .Values.webhook.config }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+---
+# Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: webhook
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: webhook
+    {{- include "bookstore.labels" (dict "root" . "name" "webhook") | nindent 4 }}
+spec:
+  replicas: {{ .Values.webhook.replicaCount }}
+  selector:
+    matchLabels:
+      app: webhook
+  template:
+    metadata:
+      labels:
+        app: webhook
+      annotations:
+        {{- include "bookstore.checksums" (dict "config" .Values.webhook.config "secret" dict) | nindent 8 }}
+    spec:
+      containers:
+        - name: webhook
+          image: {{ .Values.webhook.image.repository }}:{{ .Values.webhook.image.tag }}
+          imagePullPolicy: {{ .Values.webhook.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            {{- range $name, $_ := .Values.webhook.config }}
+            - name: {{ $name }}
+              valueFrom:
+                configMapKeyRef:
+                  name: webhook-config
+                  key: {{ $name }}
+            {{- end }}
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.webhook.resources | nindent 12 }}
+---
+# Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: webhook
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: webhook
+    {{- include "bookstore.labels" (dict "root" . "name" "webhook") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app: webhook
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+      protocol: TCP
+{{- end }}

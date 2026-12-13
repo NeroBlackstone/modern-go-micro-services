@@ -125,14 +125,19 @@ case $ACTION in
     kubectl wait --for=condition=Ready node --all --timeout=120s
     info "Cilium 就绪（含 GatewayClass 'cilium'）"
 
-    info "=== Step 4: 构建并加载镜像 (book / order / admin) ==="
+    info "=== Step 4: 构建并加载镜像 (book / order / admin / webhook) ==="
     docker build --target book-service -t bookstore-book-service:latest .
     docker build --target order-service -t bookstore-order-service:latest .
     docker build --target admin-service -t bookstore-admin-service:latest .
-    import_images bookstore-book-service:latest bookstore-order-service:latest bookstore-admin-service:latest
+    # Day 21: 注册 webhook（Kratos 注册钩子 → Keto Group:users），认证链一员
+    docker build --target webhook -t bookstore-webhook:latest .
+    import_images bookstore-book-service:latest bookstore-order-service:latest \
+                  bookstore-admin-service:latest bookstore-webhook:latest
     # 基础设施镜像本地已有则直接导入，避免集群内再从 Docker Hub 拉取
     # （Day 20 起监控栈镜像同策略：本地有就导入，没有走 k3d 镜像加速拉取）
+    # Ory 镜像（kratos/oathkeeper/keto）同理：本地有就导入
     for img in postgres:18-alpine redis:8-alpine rabbitmq:4-management-alpine \
+               oryd/kratos:v26.2.0 oryd/oathkeeper:v26.2.0 oryd/keto:v26.2.0 \
                grafana/tempo:latest grafana/grafana:latest grafana/loki:latest \
                prom/prometheus:latest otel/opentelemetry-collector-contrib:latest; do
       if docker image inspect "$img" >/dev/null 2>&1; then
@@ -176,6 +181,13 @@ case $ACTION in
     kubectl wait --for=condition=ready pod -l app=book-service -n bookstore --timeout=120s
     kubectl wait --for=condition=ready pod -l app=order-service -n bookstore --timeout=120s
     kubectl wait --for=condition=ready pod -l app=admin-service -n bookstore --timeout=120s
+    # Day 21: 认证栈（migrate initContainer 失败会重启收敛，给足窗口）
+    kubectl wait --for=condition=ready pod -l app=postgres-kratos -n bookstore --timeout=60s
+    kubectl wait --for=condition=ready pod -l app=postgres-keto -n bookstore --timeout=60s
+    kubectl wait --for=condition=ready pod -l app=kratos -n bookstore --timeout=180s
+    kubectl wait --for=condition=ready pod -l app=keto -n bookstore --timeout=180s
+    kubectl wait --for=condition=ready pod -l app=oathkeeper -n bookstore --timeout=120s
+    kubectl wait --for=condition=ready pod -l app=webhook -n bookstore --timeout=60s
     # Gateway 的 Programmed 状态 = 地址分配、监听器下发、路由挂载全部就绪。
     # 注意：Cilium 1.20 的 L7 数据面是常驻 cilium-envoy DaemonSet，
     # 不存在按 Gateway 命名的 Pod——别去等 gateway-name 标签的 Pod。
@@ -247,6 +259,16 @@ case $ACTION in
       echo ""
     done
 
+    # Day 21 认证冒烟：/health 走 noop 规则（上面已过）；受保护路由必须 401。
+    # 完整的注册→登录→200 链路见 docs/day21/04-testing-guide.md（需要建会话，脚本不内置）。
+    info "=== 1b. 认证冒烟 (Day 21: 网关 → Oathkeeper 反代) ==="
+    CODE=$(curl -s -o /dev/null -w '%{http_code}' -H "Host: order.bookstore.local" http://localhost/api/v1/orders)
+    [ "$CODE" = "401" ] || error "无凭证 GET /api/v1/orders 预期 401（Oathkeeper 拒绝），实际 $CODE"
+    info "无凭证 /api/v1/orders → 401 OK"
+    CODE=$(curl -s -o /dev/null -w '%{http_code}' -H "Host: order.bookstore.local" http://localhost/api/v1/reviews/book/1)
+    [ "$CODE" = "200" ] || error "公开路由 GET /api/v1/reviews/book/1 预期 200（noop 规则），实际 $CODE"
+    info "公开 /api/v1/reviews/book/1 → 200 OK"
+
     info "=== 2. Pod 内健康检查（绕过网关，直连 Pod）==="
     for svc in book:9093 order:8080 admin:8084; do
       name="${svc%%:*}"; port="${svc##*:}"
@@ -274,8 +296,10 @@ case $ACTION in
     NP_COUNT=$(kubectl get netpol -n bookstore --no-headers 2>/dev/null | wc -l)
     CNP_COUNT=$(kubectl get ciliumnetworkpolicy -n bookstore --no-headers 2>/dev/null | wc -l)
     info "标准 NetworkPolicy: ${NP_COUNT} 条, CiliumNetworkPolicy: ${CNP_COUNT} 条"
-    [ "$NP_COUNT" -ge 9 ] || error "NetworkPolicy 数量不对（预期 ≥9，见 charts/bookstore/templates/network/）"
-    [ "$CNP_COUNT" -ge 2 ] || error "CiliumNetworkPolicy 缺失（gateway 放行必须用 CNP）"
+    # Day 21：+8 条认证链 NP（原 11 → 19）；CNP 从 2 条并为 1 条——
+    # 网关唯一后端是 oathkeeper（allow-gateway-to-order/admin 随改道删除）
+    [ "$NP_COUNT" -ge 15 ] || error "NetworkPolicy 数量不对（预期 ≥15，见 charts/bookstore/templates/network/）"
+    [ "$CNP_COUNT" -ge 1 ] || error "CiliumNetworkPolicy 缺失（gateway 放行必须用 CNP）"
     # 反向语义冒烟：白名单外的 Pod 打 DB 应超时（不真打，靠策略数量 + 上面正向链路双确认）
     info "NetworkPolicy 就绪（正向链路已通 = 白名单生效）"
 

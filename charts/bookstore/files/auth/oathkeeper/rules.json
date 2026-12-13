@@ -1,0 +1,176 @@
+[
+  {
+    "id": "protected-order-routes",
+    "upstream": {
+      "url": "http://order-service:8080"
+    },
+    "match": {
+      "url": "<https?://[^/]+/api/v1/orders|https?://[^/]+/api/v1/orders/.*>",
+      "methods": [
+        "GET",
+        "POST",
+        "PUT",
+        "DELETE"
+      ]
+    },
+    "authenticators": [
+      {
+        "handler": "cookie_session"
+      },
+      {
+        "handler": "bearer_token"
+      }
+    ],
+    "authorizer": {
+      "handler": "remote_json",
+      "config": {
+        "remote": "http://keto:4466/relation-tuples/check",
+        "payload": "{\"namespace\": \"Order\", \"object\": \"*\", \"relation\": \"viewers\", \"subject_id\": \"{{ .Subject }}\"}"
+      }
+    },
+    "mutators": [
+      {
+        "handler": "id_token"
+      }
+    ]
+  },
+  {
+    "id": "public-review-routes",
+    "upstream": {
+      "url": "http://order-service:8080"
+    },
+    "match": {
+      "url": "<https?://[^/]+/api/v1/reviews/book/.*>",
+      "methods": [
+        "GET"
+      ]
+    },
+    "authenticators": [
+      {
+        "handler": "noop"
+      }
+    ],
+    "authorizer": {
+      "handler": "allow"
+    },
+    "mutators": [
+      {
+        "handler": "noop"
+      }
+    ]
+  },
+  {
+    "id": "protected-review-routes",
+    "upstream": {
+      "url": "http://order-service:8080"
+    },
+    "match": {
+      "url": "<https?://[^/]+/api/v1/reviews>",
+      "methods": [
+        "POST"
+      ]
+    },
+    "authenticators": [
+      {
+        "handler": "cookie_session"
+      },
+      {
+        "handler": "bearer_token"
+      }
+    ],
+    "authorizer": {
+      "handler": "remote_json",
+      "config": {
+        "remote": "http://keto:4466/relation-tuples/check",
+        "payload": "{\"namespace\": \"Review\", \"object\": \"*\", \"relation\": \"writers\", \"subject_id\": \"{{ .Subject }}\"}"
+      }
+    },
+    "mutators": [
+      {
+        "handler": "id_token"
+      }
+    ]
+  },
+  {
+    "id": "admin-order-routes",
+    "upstream": {
+      "url": "http://admin-service:8084"
+    },
+    "match": {
+      "url": "<https?://[^/]+/api/v1/admin/orders/.*>",
+      "methods": [
+        "PUT"
+      ]
+    },
+    "authenticators": [
+      {
+        "handler": "cookie_session"
+      },
+      {
+        "handler": "bearer_token"
+      }
+    ],
+    "authorizer": {
+      "handler": "remote_json",
+      "config": {
+        "remote": "http://keto:4466/relation-tuples/check",
+        "payload": "{\"namespace\": \"Order\", \"object\": \"*\", \"relation\": \"managers\", \"subject_id\": \"{{ .Subject }}\"}"
+      }
+    },
+    "mutators": [
+      {
+        "handler": "id_token"
+      }
+    ]
+  },
+  {
+    "id": "order-health-check",
+    "upstream": {
+      "url": "http://order-service:8080"
+    },
+    "match": {
+      "url": "<https?://order[^/]*/health>",
+      "methods": [
+        "GET"
+      ]
+    },
+    "authenticators": [
+      {
+        "handler": "noop"
+      }
+    ],
+    "authorizer": {
+      "handler": "allow"
+    },
+    "mutators": [
+      {
+        "handler": "noop"
+      }
+    ]
+  },
+  {
+    "id": "admin-health-check",
+    "upstream": {
+      "url": "http://admin-service:8084"
+    },
+    "match": {
+      "url": "<https?://admin[^/]*/health>",
+      "methods": [
+        "GET"
+      ]
+    },
+    "authenticators": [
+      {
+        "handler": "noop"
+      }
+    ],
+    "authorizer": {
+      "handler": "allow"
+    },
+    "mutators": [
+      {
+        "handler": "noop"
+      }
+    ]
+  }
+]

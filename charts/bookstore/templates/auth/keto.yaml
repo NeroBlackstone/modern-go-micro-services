@@ -1,0 +1,259 @@
+# Ory Keto 权限控制（Day 21：自 Compose 栈迁移，day12 的授权链）
+#
+# 三个一次性动作的落位（与 Compose 的差异）：
+#   keto-migrate → Deployment initContainer（migrate up，DB 未就绪靠重启收敛）
+#   keto-init（关系元组导入）→ Helm hook Job：
+#     它依赖 keto 的 Write API 已就绪（同 Pod 内 initContainer 够不到自己），
+#     且 Job spec 不可变——普通 Job 在 upgrade 改元组时报 immutable 错，
+#     hook（before-hook-creation 删旧建新）是标准解法。见 03 篇。
+{{- if .Values.keto.enabled }}
+---
+# ConfigMap: 配置 + OPL 命名空间 + 关系元组
+# ConfigMap 键名不能含 "/"，元组用 items 映射进 relation-tuples/ 子目录
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: keto-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "keto") | nindent 4 }}
+data:
+  {{- range $key, $value := .Values.keto.config }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+  keto.yml: |-
+{{ .Files.Get "files/auth/keto/keto.yml" | indent 4 }}
+  namespaces.keto.ts: |-
+{{ .Files.Get "files/auth/keto/namespaces.keto.ts" | indent 4 }}
+  tuple-admin.json: |-
+{{ .Files.Get "files/auth/keto/relation-tuples/admin.json" | indent 4 }}
+  tuple-books.json: |-
+{{ .Files.Get "files/auth/keto/relation-tuples/books.json" | indent 4 }}
+  tuple-orders.json: |-
+{{ .Files.Get "files/auth/keto/relation-tuples/orders.json" | indent 4 }}
+  tuple-reviews.json: |-
+{{ .Files.Get "files/auth/keto/relation-tuples/reviews.json" | indent 4 }}
+  tuple-roles.json: |-
+{{ .Files.Get "files/auth/keto/relation-tuples/roles.json" | indent 4 }}
+---
+# Secret: DSN（含库密码）
+apiVersion: v1
+kind: Secret
+metadata:
+  name: keto-secret
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "keto") | nindent 4 }}
+type: Opaque
+stringData:
+  {{- range $key, $value := .Values.keto.secret }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+---
+# Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keto
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: keto
+    {{- include "bookstore.labels" (dict "root" . "name" "keto") | nindent 4 }}
+spec:
+  replicas: {{ .Values.keto.replicaCount }}
+  selector:
+    matchLabels:
+      app: keto
+  template:
+    metadata:
+      labels:
+        app: keto
+      annotations:
+        {{- include "bookstore.checksums" (dict "config" .Values.keto.config "secret" .Values.keto.secret) | nindent 8 }}
+        checksum/files: {{ list
+            (.Files.Get "files/auth/keto/keto.yml")
+            (.Files.Get "files/auth/keto/namespaces.keto.ts")
+            (.Files.Get "files/auth/keto/relation-tuples/admin.json")
+            (.Files.Get "files/auth/keto/relation-tuples/books.json")
+            (.Files.Get "files/auth/keto/relation-tuples/orders.json")
+            (.Files.Get "files/auth/keto/relation-tuples/reviews.json")
+            (.Files.Get "files/auth/keto/relation-tuples/roles.json")
+          | join "" | sha256sum | quote }}
+    spec:
+      initContainers:
+        - name: migrate
+          image: {{ .Values.keto.image.repository }}:{{ .Values.keto.image.tag }}
+          imagePullPolicy: {{ .Values.keto.image.pullPolicy }}
+          # -y：keto ≥ 某版 migrate up 会交互确认 [y/n]，EOF 即失败（Day 21 实测坑 2）
+          args: ["migrate", "up", "-c", "/etc/config/keto/keto.yml", "-y"]
+          env:
+            {{- range $name, $_ := .Values.keto.secret }}
+            - name: {{ $name }}
+              valueFrom:
+                secretKeyRef:
+                  name: keto-secret
+                  key: {{ $name }}
+            {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/config/keto
+      containers:
+        - name: keto
+          image: {{ .Values.keto.image.repository }}:{{ .Values.keto.image.tag }}
+          imagePullPolicy: {{ .Values.keto.image.pullPolicy }}
+          args: ["serve", "-c", "/etc/config/keto/keto.yml"]
+          ports:
+            - name: read
+              containerPort: 4466
+              protocol: TCP
+            - name: write
+              containerPort: 4467
+              protocol: TCP
+            - name: metrics
+              containerPort: 4468
+              protocol: TCP
+          env:
+            {{- range $name, $_ := .Values.keto.config }}
+            - name: {{ $name }}
+              valueFrom:
+                configMapKeyRef:
+                  name: keto-config
+                  key: {{ $name }}
+            {{- end }}
+            {{- range $name, $_ := .Values.keto.secret }}
+            - name: {{ $name }}
+              valueFrom:
+                secretKeyRef:
+                  name: keto-secret
+                  key: {{ $name }}
+            {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/config/keto
+          startupProbe:
+            httpGet:
+              path: /health/ready
+              port: 4466
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /health/alive
+              port: 4466
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 4466
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.keto.resources | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: keto-config
+            items:
+              - key: keto.yml
+                path: keto.yml
+              - key: namespaces.keto.ts
+                path: namespaces.keto.ts
+              - key: tuple-admin.json
+                path: relation-tuples/admin.json
+              - key: tuple-books.json
+                path: relation-tuples/books.json
+              - key: tuple-orders.json
+                path: relation-tuples/orders.json
+              - key: tuple-reviews.json
+                path: relation-tuples/reviews.json
+              - key: tuple-roles.json
+                path: relation-tuples/roles.json
+---
+# Service: Read/Write/Metrics API
+apiVersion: v1
+kind: Service
+metadata:
+  name: keto
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: keto
+    {{- include "bookstore.labels" (dict "root" . "name" "keto") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app: keto
+  ports:
+    - name: read
+      port: 4466
+      targetPort: 4466
+      protocol: TCP
+    - name: write
+      port: 4467
+      targetPort: 4467
+      protocol: TCP
+    - name: metrics
+      port: 4468
+      targetPort: 4468
+      protocol: TCP
+---
+# 关系元组初始化 Job（Helm hook：每次 install/upgrade 后重跑）
+# 幂等性依赖 Keto 的元组集合语义（重复 create 同一元组 = no-op）
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: keto-init
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "keto-init") | nindent 4 }}
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "5"
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  backoffLimit: 10            # keto 未就绪时失败重试，覆盖 hook 与就绪的时序差
+  template:
+    metadata:
+      labels:
+        app: keto-init
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: keto-init
+          image: {{ .Values.keto.image.repository }}:{{ .Values.keto.image.tag }}
+          imagePullPolicy: {{ .Values.keto.image.pullPolicy }}
+          workingDir: /etc/config/keto
+          args:
+            - relation-tuple
+            - create
+            - -f
+            - ./relation-tuples
+            - --insecure-disable-transport-security
+          env:
+            # 与 Compose keto-init 同名同值（host:port 裸格式，非 URL）
+            - name: KETO_WRITE_REMOTE
+              value: "keto:4467"
+            - name: KETO_READ_REMOTE
+              value: "keto:4466"
+          volumeMounts:
+            - name: config
+              mountPath: /etc/config/keto
+      volumes:
+        - name: config
+          configMap:
+            name: keto-config
+            items:
+              - key: tuple-admin.json
+                path: relation-tuples/admin.json
+              - key: tuple-books.json
+                path: relation-tuples/books.json
+              - key: tuple-orders.json
+                path: relation-tuples/orders.json
+              - key: tuple-reviews.json
+                path: relation-tuples/reviews.json
+              - key: tuple-roles.json
+                path: relation-tuples/roles.json
+{{- end }}

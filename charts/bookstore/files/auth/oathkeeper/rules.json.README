@@ -1,0 +1,40 @@
+# rules.json（K8s 副本）——与 configs/oathkeeper/rules.json 的差异说明
+
+Day 21 起本文件是 **K8s 环境的权威副本**（Helm 只能读 chart 目录内的文件，
+`.Files.Get` 无法引用仓库根的 configs/）。与 Compose 存档的差异：
+
+## 0. 三条受保护规则的 authorizer：keto_engine_acp_ory → remote_json（决策 7）
+
+存档调的遗留 API `/engines/acp/ory/{flavor}/allowed` 在现代 Keto 上 404（坑 5）。
+本副本改用 `remote_json` 直调 `/relation-tuples/check`，逐规则 payload 声明
+namespace/relation 映射（Order:viewers / Review:writers / Order:managers）。
+**Compose 存档复测时必须同步这一改动**，否则授权链在 Compose 侧同样是坏的。
+
+## 1. match 主机名：localhost → 通配
+
+Compose 时代所有测试都打 `Host: localhost`，规则写死
+`http://localhost(:[0-9]+)?/...` 即可匹配。
+
+K8s 里 Oathkeeper 反代收到的是 `http://order.bookstore.local/...`，
+主机名必须通配：`https?://[^/]+/...`（`https?` 同时覆盖 http/https）。
+
+## 2. /health 规则按主机名拆分
+
+通配后 `https?://[^/]+/health` 会同时命中 order 和 admin 两个域名，
+把 admin 的健康检查转发到 order-service。因此拆成：
+
+- `order-health-check`：`<https?://order[^/]*/health>` → order-service:8080
+- `admin-health-check`：`<https?://admin[^/]*/health>` → admin-service:8084
+  （新增。Compose 存档没有这条——Day 21 改道后 `task k8s-test` 第 1 步
+  `Host: admin.../health` 必须过 Oathkeeper，缺规则会 404）
+
+## 3. upstream 不变
+
+`order-service:8080` / `admin-service:8084` 在 K8s 同命名空间短名可解析，
+且与 Compose 服务同名——这是方案 A（反代模式）的红利：
+ExternalAuth 方案下 upstream 只是元数据，反代方案下它真正生效。
+
+## 同步义务
+
+改认证路由规则时两份要语义同步（本文件可多出 K8s 特有的主机名写法）。
+Compose 存档 configs/ 的复测与修复见 docs/day21/03 遗留清单。

@@ -1,0 +1,149 @@
+# Ory Oathkeeper 认证代理（Day 21：自 Compose 栈迁移，方案 A 反代模式）
+#
+# 双端口语义（同 Compose）：
+#   4455 = API + Decision API（健康检查、/decisions 调试直测）
+#   4456 = Proxy 反代——Gateway HTTPRoute 的 backendRef 指向它，
+#          按 rules.json 逐规则认证/授权/mutator 后转发 upstream
+#
+# jwks.json 由模板从 order.secret.JWT_SECRET 派生（HS256）：
+#   Day 21 修复 Day 10 遗留——存档 RSA/RS256 签发 vs order JWTAuth HMAC 验签
+#   结构性不匹配，受保护路由必然 401。单一密钥源，改 JWT_SECRET 两边同变。
+{{- if .Values.oathkeeper.enabled }}
+---
+# ConfigMap: 配置文件
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: oathkeeper-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "oathkeeper") | nindent 4 }}
+data:
+  {{- range $key, $value := .Values.oathkeeper.config }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+  oathkeeper.yml: |-
+{{ .Files.Get "files/auth/oathkeeper/oathkeeper.yml" | indent 4 }}
+  rules.json: |-
+{{ .Files.Get "files/auth/oathkeeper/rules.json" | indent 4 }}
+---
+# Secret: 签名密钥（id_token mutator 的 JWKS，内容派生自 JWT_SECRET）
+apiVersion: v1
+kind: Secret
+metadata:
+  name: oathkeeper-secret
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "oathkeeper") | nindent 4 }}
+type: Opaque
+stringData:
+  # oct 键的 k 值 = base64url(JWT_SECRET 字节)；order 侧用 []byte(JWT_SECRET) 验签，两端一致
+  jwks.json: |
+    {"keys":[{"kty":"oct","alg":"HS256","kid":"oathkeeper-hmac","k":"{{ .Values.order.secret.JWT_SECRET | b64enc | replace "=" "" | replace "+" "-" | replace "/" "_" }}"}]}
+---
+# Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oathkeeper
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: oathkeeper
+    {{- include "bookstore.labels" (dict "root" . "name" "oathkeeper") | nindent 4 }}
+spec:
+  replicas: {{ .Values.oathkeeper.replicaCount }}
+  selector:
+    matchLabels:
+      app: oathkeeper
+  template:
+    metadata:
+      labels:
+        app: oathkeeper
+      annotations:
+        {{- include "bookstore.checksums" (dict "config" .Values.oathkeeper.config "secret" (dict "JWT_SECRET" .Values.order.secret.JWT_SECRET)) | nindent 8 }}
+        checksum/files: {{ list
+            (.Files.Get "files/auth/oathkeeper/oathkeeper.yml")
+            (.Files.Get "files/auth/oathkeeper/rules.json")
+          | join "" | sha256sum | quote }}
+    spec:
+      containers:
+        - name: oathkeeper
+          image: {{ .Values.oathkeeper.image.repository }}:{{ .Values.oathkeeper.image.tag }}
+          imagePullPolicy: {{ .Values.oathkeeper.image.pullPolicy }}
+          args: ["serve", "-c", "/etc/config/oathkeeper/oathkeeper.yml"]
+          ports:
+            - name: api
+              containerPort: 4455
+              protocol: TCP
+            - name: proxy
+              containerPort: 4456
+              protocol: TCP
+          env:
+            {{- range $name, $_ := .Values.oathkeeper.config }}
+            - name: {{ $name }}
+              valueFrom:
+                configMapKeyRef:
+                  name: oathkeeper-config
+                  key: {{ $name }}
+            {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/config/oathkeeper
+            # Secret 挂独立目录（Day 21 实测坑 3：subPath 单文件叠挂进
+            # ConfigMap 目录在 containerd 下报 "not a directory" 起不来）
+            - name: jwks
+              mountPath: /etc/config/oathkeeper-secrets
+          startupProbe:
+            httpGet:
+              path: /health/alive
+              port: 4455
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /health/alive
+              port: 4455
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /health/alive
+              port: 4455
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.oathkeeper.resources | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: oathkeeper-config
+        - name: jwks
+          secret:
+            secretName: oathkeeper-secret
+---
+# Service: 4455 决策/健康（调试直测）、4456 反代（Gateway backendRef）
+apiVersion: v1
+kind: Service
+metadata:
+  name: oathkeeper
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: oathkeeper
+    {{- include "bookstore.labels" (dict "root" . "name" "oathkeeper") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app: oathkeeper
+  ports:
+    - name: api
+      port: 4455
+      targetPort: 4455
+      protocol: TCP
+    - name: proxy
+      port: 4456
+      targetPort: 4456
+      protocol: TCP
+{{- end }}

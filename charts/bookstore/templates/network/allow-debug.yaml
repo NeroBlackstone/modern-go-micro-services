@@ -118,7 +118,7 @@ spec:
     matchExpressions:
       - key: app
         operator: In
-        values: [postgres-book, postgres-order, redis]
+        values: [postgres-book, postgres-order, postgres-kratos, postgres-keto, redis]
   policyTypes:
     - Ingress
   ingress:
@@ -132,4 +132,40 @@ spec:
           port: 5432
         - protocol: TCP
           port: 6379
+---
+# kubelet 探针 + port-forward → 认证栈（Day 21）
+# 4433/4434 注册登录与身份管理调试、4455 /decisions 直测、
+# 4466 Keto Check 直测、8080 webhook 健康检查
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-host-to-auth
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "auth") | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values: [kratos, oathkeeper, keto, webhook]
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        {{- range $cidr := .Values.networkPolicies.hostCIDRs }}
+        - ipBlock:
+            cidr: {{ $cidr }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: 4433
+        - protocol: TCP
+          port: 4434
+        - protocol: TCP
+          port: 4455
+        - protocol: TCP
+          port: 4466
+        - protocol: TCP
+          port: 8080
 {{- end }}

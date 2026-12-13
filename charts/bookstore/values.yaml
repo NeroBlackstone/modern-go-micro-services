@@ -214,3 +214,105 @@ rabbitmq:
     RABBITMQ_DEFAULT_USER: "guest"
   secret:
     RABBITMQ_DEFAULT_PASS: "guest"
+
+# ============================================================
+# Day 21: Ory 认证栈（自 Compose 迁移：kratos / oathkeeper / keto / webhook）
+# ------------------------------------------------------------
+# 方案 A（Oathkeeper 反代模式）：Gateway HTTPRoute → oathkeeper:4456，
+# 按 files/auth/oathkeeper/rules.json 逐规则认证/授权后转发 upstream。
+# 静态配置文件在 files/auth/（Helm .Files.Get 读取），values 只放
+# 环境相关与敏感项——与 Day 19 收录原则一致。
+#
+# 依赖链（与 Compose 相同）：
+#   postgres-kratos → kratos → webhook → keto → oathkeeper → Gateway
+# ============================================================
+postgresKratos:
+  enabled: true
+  image:
+    repository: postgres
+    tag: "18-alpine"
+    pullPolicy: IfNotPresent
+  storage: { size: 1Gi }
+  resources:
+    requests: { cpu: 500m, memory: 512Mi }
+    limits:   { cpu: 500m, memory: 512Mi }
+  config:
+    POSTGRES_DB: "kratos"
+    POSTGRES_USER: "kratos"
+  secret:
+    POSTGRES_PASSWORD: "kratos_secret"   # 必须与 kratos.secret.DSN 里的密码一致
+
+postgresKeto:
+  enabled: true
+  image:
+    repository: postgres
+    tag: "18-alpine"
+    pullPolicy: IfNotPresent
+  storage: { size: 1Gi }
+  resources:
+    requests: { cpu: 500m, memory: 512Mi }
+    limits:   { cpu: 500m, memory: 512Mi }
+  config:
+    POSTGRES_DB: "keto"
+    POSTGRES_USER: "keto"
+  secret:
+    POSTGRES_PASSWORD: "keto_secret"     # 必须与 keto.secret.DSN 里的密码一致
+
+kratos:
+  enabled: true
+  replicaCount: 1          # 身份服务单副本：教学集群够用，HPA 挂账
+  image:
+    repository: oryd/kratos
+    tag: v26.2.0
+    pullPolicy: IfNotPresent
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits:   { cpu: 500m, memory: 256Mi }
+  config: {}               # 静态配置全在 files/auth/kratos（DSN 走 secret）
+  secret:
+    # DSN 与 configs/kratos/kratos.yml 里的 dsn 同值（env 覆盖文件，两处需一致）
+    DSN: "postgres://kratos:kratos_secret@postgres-kratos:5432/kratos?sslmode=disable"
+
+oathkeeper:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: oryd/oathkeeper
+    tag: v26.2.0
+    pullPolicy: IfNotPresent
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits:   { cpu: 500m, memory: 256Mi }
+  config: {}               # 配置/规则在 files/auth/oathkeeper；jwks 由模板从 JWT_SECRET 派生
+
+keto:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: oryd/keto
+    tag: v26.2.0
+    pullPolicy: IfNotPresent
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits:   { cpu: 500m, memory: 256Mi }
+  config: {}
+  secret:
+    # DSN 与 configs/keto/keto.yml 里的 dsn 同值（env 覆盖文件，两处需一致）
+    DSN: "postgres://keto:keto_secret@postgres-keto:5432/keto?sslmode=disable"
+
+webhook:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: bookstore-webhook       # k8s-deploy.sh --target webhook 构建，k3d 本地导入
+    tag: latest
+    pullPolicy: Never
+  resources:
+    requests: { cpu: 50m, memory: 32Mi }
+    limits:   { cpu: 200m, memory: 64Mi }
+  config:
+    KETO_WRITE_URL: "http://keto:4467" # 注册后写 Group:users 成员关系
+    # 必须显式声明：Service 名就叫 webhook，K8s 会自动注入
+    # WEBHOOK_PORT=tcp://<cluster-ip>:8080 风格的服务发现变量，
+    # 不覆盖的话代码读到的"端口"是一串 URL（Day 21 实测坑 1）
+    WEBHOOK_PORT: "8080"
