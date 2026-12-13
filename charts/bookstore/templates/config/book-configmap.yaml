@@ -1,0 +1,15 @@
+# book-service 非敏感配置（原 k8s/config/book-configmap.yaml，Day 19 收编）
+# data 由 .Values.book.config 生成——键名 = 环境变量名（Day 16 约定）
+{{- if .Values.book.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: book-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "book-service") | nindent 4 }}
+data:
+  {{- range $key, $value := .Values.book.config }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+{{- end }}

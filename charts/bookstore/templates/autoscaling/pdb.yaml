@@ -1,0 +1,76 @@
+# PodDisruptionBudget：节点维护（drain/驱逐）时保证可用副本数
+# 原 k8s/autoscaling/pdb.yaml，Day 19 收编（Day 18 · 见 docs/day18/01-concepts.md）
+#
+# 与 HPA 的分工：HPA 管流量涨了自动加（非自愿），PDB 管维护别全杀了（自愿驱逐闸门）。
+# 反例教学（admin）：单副本若写 minAvailable: 1 → 永远"不可驱逐"→ drain 卡死。
+#   所以 admin 用 maxUnavailable: 1（明确"允许这一个挂"）——两个字段在 values 里二选一。
+{{- if .Values.order.pdb.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: order-service-pdb
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: order-service
+    {{- include "bookstore.labels" (dict "root" . "name" "order-service") | nindent 4 }}
+spec:
+  {{- with .Values.order.pdb }}
+  {{- if .minAvailable }}
+  minAvailable: {{ .minAvailable }}
+  {{- end }}
+  {{- if .maxUnavailable }}
+  maxUnavailable: {{ .maxUnavailable }}
+  {{- end }}
+  {{- end }}
+  selector:
+    matchLabels:
+      app: order-service
+{{- end }}
+{{- if .Values.book.pdb.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: book-service-pdb
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: book-service
+    {{- include "bookstore.labels" (dict "root" . "name" "book-service") | nindent 4 }}
+spec:
+  {{- with .Values.book.pdb }}
+  {{- if .minAvailable }}
+  minAvailable: {{ .minAvailable }}
+  {{- end }}
+  {{- if .maxUnavailable }}
+  maxUnavailable: {{ .maxUnavailable }}
+  {{- end }}
+  {{- end }}
+  selector:
+    matchLabels:
+      app: book-service
+{{- end }}
+{{- if .Values.admin.pdb.enabled }}
+---
+# admin 单副本：反例——不设 minAvailable: 1（会锁死 drain）
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: admin-service-pdb
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: admin-service
+    {{- include "bookstore.labels" (dict "root" . "name" "admin-service") | nindent 4 }}
+spec:
+  {{- with .Values.admin.pdb }}
+  {{- if .minAvailable }}
+  minAvailable: {{ .minAvailable }}
+  {{- end }}
+  {{- if .maxUnavailable }}
+  maxUnavailable: {{ .maxUnavailable }}
+  {{- end }}
+  {{- end }}
+  selector:
+    matchLabels:
+      app: admin-service
+{{- end }}

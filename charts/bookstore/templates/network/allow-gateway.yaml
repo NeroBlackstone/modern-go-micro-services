@@ -1,0 +1,51 @@
+# 放行 Gateway 入口流量 → order/admin
+# 原 k8s/network/allow-gateway.yaml，Day 19 收编（Day 18 决策实测定案）
+#
+# 关键发现（Day 18 三组对照实验，以 Hubble verdict 为准）：
+#   cilium-envoy 是 hostNetwork，转发到后端时源身份是 reserved:ingress：
+#     ❌ ipBlock 172.19.0.0/16、10.42.0.0/16、0.0.0.0/0 → 全部 DENIED
+#     ✅ CiliumNetworkPolicy fromEntities: [ingress]     → FORWARDED
+#   标准 NP 的 from 语义选不中保留身份——Gateway 放行必须用 Cilium CRD。
+#
+# CNP 与标准 NP 是"叠加"语义——任一策略放行即放行，
+# 所以本文件只补 gateway 这一路，其余照旧用标准 NP。
+{{- if .Values.networkPolicies.enabled }}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: allow-gateway-to-order
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "order-service") | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app: order-service
+  ingress:
+    - fromEntities:
+        - ingress          # Gateway API 数据面 (cilium-envoy) 的保留身份
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: allow-gateway-to-admin
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "admin-service") | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app: admin-service
+  ingress:
+    - fromEntities:
+        - ingress
+      toPorts:
+        - ports:
+            - port: "8084"
+              protocol: TCP
+{{- end }}

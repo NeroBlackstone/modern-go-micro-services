@@ -1,0 +1,133 @@
+# 服务间依赖白名单（依赖矩阵 → 策略，见 docs/day18/02-architecture.md）
+# 原 k8s/network/allow-mesh.yaml，Day 19 收编
+# 全部是同命名空间 Pod 身份（podSelector），标准写法最稳。
+#
+# 矩阵（入站方向）：
+#   book-service:9092  ← order-service (gRPC)
+#   book-service:9093  ← metrics 抓取（Day 20 Prometheus 预留）
+#   postgres-book:5432 ← book-service
+#   postgres-order:5432← order-service, admin-service
+#   redis:6379         ← book-service
+#   rabbitmq:5672      ← order-service (producer；admin/book 不连 MQ，已 grep 确认)
+{{- if .Values.networkPolicies.enabled }}
+---
+# order → book (gRPC 9092) + metrics 9093
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-order-to-book
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "book-service") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: book-service
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: order-service
+      ports:
+        - protocol: TCP
+          port: 9092
+        - protocol: TCP
+          port: 9093
+---
+# book → postgres-book
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-book-to-postgres
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "postgres-book") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres-book
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: book-service
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+# order + admin → postgres-order
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-apps-to-postgres-order
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "postgres-order") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres-order
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: order-service
+        - podSelector:
+            matchLabels:
+              app: admin-service
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+# book → redis
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-book-to-redis
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "redis") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: redis
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: book-service
+      ports:
+        - protocol: TCP
+          port: 6379
+---
+# order → rabbitmq (AMQP producer)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-order-to-rabbitmq
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "rabbitmq") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: rabbitmq
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: order-service
+      ports:
+        - protocol: TCP
+          port: 5672
+{{- end }}

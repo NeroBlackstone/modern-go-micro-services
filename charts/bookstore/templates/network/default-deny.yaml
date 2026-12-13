@@ -1,0 +1,24 @@
+# 默认拒绝入站：bookstore 命名空间全员 Ingress 白名单化
+# 原 k8s/network/default-deny.yaml，Day 19 收编（Day 18 · 见 docs/day18/01-concepts.md）
+#
+# 语义：
+#   podSelector: {}  → 选中本命名空间所有 Pod
+#   只列 Ingress     → Egress 不管（白名单出站是后续 Day 的事）
+#   没有任何 from/ports → 一律拒绝
+#
+# ⚠️ 与 allow-* 必须同生共死（values 里同一个开关 networkPolicies.enabled）。
+# Day 18 手工 apply 时的顺序讲究（先 allow 后 deny）在 Helm 里由
+# "同 kind 按资源名排序"承接：allow-* < default-deny 字母序在前（见 03 篇）。
+{{- if .Values.networkPolicies.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "bookstore") | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+{{- end }}

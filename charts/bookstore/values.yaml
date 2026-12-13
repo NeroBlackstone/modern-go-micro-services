@@ -1,0 +1,202 @@
+# ============================================================
+# Day 19 · charts/bookstore/values.yaml —— 全仓库唯一的参数源
+# ------------------------------------------------------------
+# 收录原则（docs/day19/02-architecture.md 决策 2）：
+#   · 进 values：环境间会不同的、调参频繁的——副本数、镜像、资源、
+#     配置值、白名单网段、HPA 参数、功能开关
+#   · 留模板：  稳定的实现细节——探针、端口契约、CORS 头、env 注入方式
+#
+# 键名约定（Day 16 起）：config/secret 的键名 = 注入容器的环境变量名，
+# 模板自动生成 env 引用（见 templates/services/*.yaml）。
+# ============================================================
+
+# HTTPRoute 的 hostname 后缀：order.{{ domain }} / admin.{{ domain }}
+domain: bookstore.local
+
+# ---- 网络策略（Day 18 的 13 条白名单：11 标准 NP + 2 Cilium CNP）----
+networkPolicies:
+  enabled: true            # 整组开关：default-deny 与 allow-* 必须同生共死，
+                           # 单关 default-deny 会让白名单形同虚设（Day 18 语义）
+  # kubelet 探针 + port-forward 的来源网段（allow-debug 用）——环境相关，进 values
+  hostCIDRs:
+    - 10.42.0.0/16         # Pod 网段（host 身份流量经 cilium_host）
+    - 172.19.0.0/16        # k3d 节点网段（kubelet 探针实际源 IP）
+
+# ---- Gateway API 入口（Day 17）----
+gateway:
+  enabled: true
+  name: bookstore-gateway
+  className: cilium        # Cilium 安装时自动创建的 GatewayClass，换网关实现改这里
+  port: 80
+
+# ============================================================
+# 业务服务（Day 16 起 kubectl apply 的主体）
+# ============================================================
+book:
+  enabled: true
+  replicaCount: 2          # 初始值语义：HPA 接管后 apply/upgrade 会打回此值，
+                           # 再由 HPA 按指标接管（Day 18 坑 3，行为不变）
+  image:
+    repository: bookstore-book-service
+    tag: latest
+    pullPolicy: Never      # k3d 本地镜像（scripts/k8s-deploy.sh 导入），不从远程拉取
+  resources:               # requests 兼作 HPA 利用率分母（Day 18）
+    requests: { cpu: 150m, memory: 192Mi }
+    limits:   { cpu: 500m, memory: 256Mi }
+  config:                  # 键名 = 环境变量名（模板自动生成 env → ConfigMap）
+    DATABASE_HOST: "postgres-book"
+    DATABASE_PORT: "5432"
+    DATABASE_USER: "bookstore"
+    DATABASE_DBNAME: "book_db"
+    DATABASE_SSLMODE: "disable"
+    REDIS_HOST: "redis"
+    REDIS_PORT: "6379"
+    REDIS_DB: "0"
+    GIN_MODE: "debug"
+    SERVICE_AUTH_SERVICE_NAME: "book-service"
+    LOG_LEVEL: "info"
+  secret:                  # 键名 = 环境变量名（模板自动生成 env → Secret）
+    # SERVICE_AUTH_SECRET 必须与 order 的同名值一致，否则 Day 13 的服务间 JWT 对不上
+    DATABASE_PASSWORD: "bookstore123"
+    SERVICE_AUTH_SECRET: "super-secret-key-change-in-production"
+  autoscaling:             # Day 18：CPU 指标 HPA
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 4         # 单节点 4 核，不贪（实测后可调）
+    targetCPUUtilization: 70
+    scaleUpStabilizationWindowSeconds: 0    # 扩容立即生效
+    scaleDownStabilizationWindowSeconds: 300 # 缩容防抖 5 分钟（默认值，写明是教学）
+  pdb:                     # Day 18：2 副本，维护时至少保 1
+    enabled: true
+    minAvailable: 1
+
+order:
+  enabled: true
+  replicaCount: 2
+  image:
+    repository: bookstore-order-service
+    tag: latest
+    pullPolicy: Never
+  resources:
+    requests: { cpu: 150m, memory: 192Mi }
+    limits:   { cpu: 500m, memory: 256Mi }
+  config:
+    # postgres-order / rabbitmq 是 K8s Service 名，DNS 自动解析
+    DATABASE_HOST: "postgres-order"
+    DATABASE_PORT: "5432"
+    DATABASE_USER: "bookstore"
+    DATABASE_DBNAME: "order_db"
+    DATABASE_SSLMODE: "disable"
+    RABBITMQ_HOST: "rabbitmq"
+    RABBITMQ_PORT: "5672"
+    RABBITMQ_USER: "guest"
+    GIN_MODE: "debug"
+    LOG_LEVEL: "info"
+    SERVICE_AUTH_SERVICE_NAME: "order-service"
+  secret:
+    # SERVICE_AUTH_SECRET 与 book 一致（Day 13 服务间认证）；
+    # JWT_SECRET 与测试文档本地签发 token 的密钥一致（k8s-load.sh）
+    DATABASE_PASSWORD: "bookstore123"
+    RABBITMQ_PASSWORD: "guest"
+    JWT_SECRET: "your-secret-key-change-in-production"
+    SERVICE_AUTH_SECRET: "super-secret-key-change-in-production"
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 4
+    targetCPUUtilization: 70
+    scaleUpStabilizationWindowSeconds: 0
+    scaleDownStabilizationWindowSeconds: 300
+  pdb:
+    enabled: true
+    minAvailable: 1
+
+admin:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: bookstore-admin-service
+    tag: latest
+    pullPolicy: Never
+  resources:               # Day 18：非关键路径，不动
+    requests: { cpu: 50m, memory: 64Mi }
+    limits:   { cpu: 250m, memory: 128Mi }
+  config:
+    # 与 order 共享同一个 postgres-order / order_db
+    DATABASE_HOST: "postgres-order"
+    DATABASE_PORT: "5432"
+    DATABASE_USER: "bookstore"
+    DATABASE_DBNAME: "order_db"
+    DATABASE_SSLMODE: "disable"
+    GIN_MODE: "debug"
+    LOG_LEVEL: "info"
+  secret:
+    # JWT_SECRET 必须与 order 一致：同一把 HMAC 密钥，一个 token 打两个 API
+    DATABASE_PASSWORD: "bookstore123"
+    JWT_SECRET: "your-secret-key-change-in-production"
+  autoscaling:
+    enabled: false         # Day 18：单副本内部工具，加 HPA 意义不大
+  pdb:
+    enabled: true
+    maxUnavailable: 1      # 单副本反例：绝不能 minAvailable: 1（drain 会卡死）
+
+# ============================================================
+# 数据面 / 消息面（有状态：requests = limits → Guaranteed QoS，Day 18）
+# ============================================================
+postgresBook:
+  enabled: true
+  image:
+    repository: postgres
+    tag: "18-alpine"
+    pullPolicy: IfNotPresent
+  storage: { size: 1Gi }
+  resources:
+    requests: { cpu: 500m, memory: 512Mi }
+    limits:   { cpu: 500m, memory: 512Mi }
+  config:
+    POSTGRES_DB: "book_db"
+    POSTGRES_USER: "bookstore"
+  secret:
+    POSTGRES_PASSWORD: "bookstore123"
+
+postgresOrder:
+  enabled: true
+  image:
+    repository: postgres
+    tag: "18-alpine"
+    pullPolicy: IfNotPresent
+  storage: { size: 1Gi }
+  resources:
+    requests: { cpu: 500m, memory: 512Mi }
+    limits:   { cpu: 500m, memory: 512Mi }
+  config:
+    POSTGRES_DB: "order_db"
+    POSTGRES_USER: "bookstore"
+  secret:
+    POSTGRES_PASSWORD: "bookstore123"
+
+redis:
+  enabled: true
+  image:
+    repository: redis
+    tag: "8-alpine"
+    pullPolicy: IfNotPresent
+  storage: { size: 1Gi }
+  resources:
+    requests: { cpu: 200m, memory: 128Mi }
+    limits:   { cpu: 200m, memory: 128Mi }
+
+rabbitmq:
+  enabled: true
+  image:
+    repository: rabbitmq
+    tag: 4-management-alpine
+    pullPolicy: IfNotPresent
+  storage: { size: 1Gi }
+  resources:               # cpu 用字符串 "1"：YAML 裸 1 是数字，资源量要求字符串
+    requests: { cpu: "1", memory: 512Mi }
+    limits:   { cpu: "1", memory: 512Mi }
+  config:
+    RABBITMQ_DEFAULT_USER: "guest"
+  secret:
+    RABBITMQ_DEFAULT_PASS: "guest"

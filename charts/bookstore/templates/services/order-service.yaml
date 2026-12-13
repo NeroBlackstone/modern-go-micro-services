@@ -1,0 +1,101 @@
+# order-service Deployment + Service（原 k8s/services/order-service.yaml，Day 19 收编）
+{{- if .Values.order.enabled }}
+---
+# Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-service
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: order-service
+    {{- include "bookstore.labels" (dict "root" . "name" "order-service") | nindent 4 }}
+spec:
+  replicas: {{ .Values.order.replicaCount }}   # 初始值语义：HPA 接管后以此为起点
+  selector:
+    matchLabels:
+      app: order-service
+  template:
+    metadata:
+      labels:
+        app: order-service
+      annotations:
+        # 配置变更 → 滚动更新（Day 16 技巧的 Helm 化，见 _helpers.tpl）
+        {{- include "bookstore.checksums" (dict "config" .Values.order.config "secret" .Values.order.secret) | nindent 8 }}
+    spec:
+      containers:
+        - name: order-service
+          image: {{ .Values.order.image.repository }}:{{ .Values.order.image.tag }}
+          imagePullPolicy: {{ .Values.order.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            {{- range $name, $_ := .Values.order.config }}
+            - name: {{ $name }}
+              valueFrom:
+                configMapKeyRef:
+                  name: order-config
+                  key: {{ $name }}
+            {{- end }}
+            {{- range $name, $_ := .Values.order.secret }}
+            - name: {{ $name }}
+              valueFrom:
+                secretKeyRef:
+                  name: order-secret
+                  key: {{ $name }}
+            {{- end }}
+            # K8s 中不需要的配置，置空即禁用
+            - name: VAULT_ADDR
+              value: ""
+            - name: VAULT_TOKEN
+              value: ""
+            - name: VAULT_KV_PATH
+              value: ""
+          # 依赖顺序：postgres-order / rabbitmq 未就绪时启动会失败，
+          # 靠重启收敛（CrashLoopBackOff → 重试），startupProbe 给足窗口
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+          # Day 18：requests 是调度份额 + HPA 分母；requests < limits → Burstable
+          resources:
+            {{- toYaml .Values.order.resources | nindent 12 }}
+---
+# Service: ClusterIP（对外经 Gateway :80 路由，见 gateway/httproutes.yaml）
+apiVersion: v1
+kind: Service
+metadata:
+  name: order-service
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: order-service
+    {{- include "bookstore.labels" (dict "root" . "name" "order-service") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app: order-service
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+      protocol: TCP
+{{- end }}

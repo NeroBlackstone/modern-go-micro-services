@@ -1,0 +1,147 @@
+# RabbitMQ 消息队列（order-service 启动时的硬依赖）
+# 原 k8s/messaging/rabbitmq.yaml，Day 19 收编
+{{- if .Values.rabbitmq.enabled }}
+---
+# ConfigMap: 非敏感配置
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rabbitmq-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "rabbitmq") | nindent 4 }}
+data:
+  {{- range $key, $value := .Values.rabbitmq.config }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+---
+# Secret: 敏感配置
+apiVersion: v1
+kind: Secret
+metadata:
+  name: rabbitmq-secret
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "rabbitmq") | nindent 4 }}
+type: Opaque
+stringData:
+  {{- range $key, $value := .Values.rabbitmq.secret }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+---
+# PersistentVolumeClaim: 持久化存储（队列与消息；helm uninstall 时保留）
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: rabbitmq-data
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "rabbitmq") | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: {{ .Values.rabbitmq.storage.size }}
+---
+# Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rabbitmq
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: rabbitmq
+    {{- include "bookstore.labels" (dict "root" . "name" "rabbitmq") | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rabbitmq
+  template:
+    metadata:
+      labels:
+        app: rabbitmq
+    spec:
+      containers:
+        - name: rabbitmq
+          image: {{ .Values.rabbitmq.image.repository }}:{{ .Values.rabbitmq.image.tag }}
+          imagePullPolicy: {{ .Values.rabbitmq.image.pullPolicy }}
+          ports:
+            - name: amqp
+              containerPort: 5672
+            - name: management
+              containerPort: 15672
+          env:
+            {{- range $key, $_ := .Values.rabbitmq.config }}
+            - name: {{ $key }}
+              valueFrom:
+                configMapKeyRef:
+                  name: rabbitmq-config
+                  key: {{ $key }}
+            {{- end }}
+            {{- range $key, $_ := .Values.rabbitmq.secret }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: rabbitmq-secret
+                  key: {{ $key }}
+            {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/rabbitmq
+          # RabbitMQ 启动较慢（Erlang VM + 诊断检查），startupProbe 给足时间。
+          # timeoutSeconds 必须显式设置：默认只有 1s，rabbitmq-diagnostics 要 2s+，
+          # 不设就会无限失败重启（Day 15 实测坑）
+          startupProbe:
+            exec:
+              command: ["rabbitmq-diagnostics", "-q", "ping"]
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 10
+            failureThreshold: 30
+          livenessProbe:
+            exec:
+              command: ["rabbitmq-diagnostics", "-q", "ping"]
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 10
+          readinessProbe:
+            tcpSocket:
+              port: 5672
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 5
+          # Day 18：requests = limits → Guaranteed QoS
+          resources:
+            {{- toYaml .Values.rabbitmq.resources | nindent 12 }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: rabbitmq-data
+---
+# Service: ClusterIP（AMQP + 管理台）
+apiVersion: v1
+kind: Service
+metadata:
+  name: rabbitmq
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: rabbitmq
+    {{- include "bookstore.labels" (dict "root" . "name" "rabbitmq") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app: rabbitmq
+  ports:
+    - name: amqp
+      port: 5672
+      targetPort: 5672
+      protocol: TCP
+    - name: management
+      port: 15672
+      targetPort: 15672
+      protocol: TCP
+{{- end }}

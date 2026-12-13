@@ -1,0 +1,16 @@
+Day 19 · Helm release {{ .Release.Name }} 已就绪（namespace: {{ .Release.Namespace }}）
+
+查看状态:
+  helm status {{ .Release.Name }} -n {{ .Release.Namespace }}
+  task k8s-test                     # Gateway + 健康检查 + HPA/NP 冒烟
+
+入口测试:
+  curl -H 'Host: order.{{ .Values.domain }}' http://localhost/health
+  curl -H 'Host: admin.{{ .Values.domain }}' http://localhost/health
+
+改参数重发布（先看差异再上）:
+  helm template {{ .Release.Name }} charts/bookstore -n {{ .Release.Namespace }} | less
+  helm upgrade {{ .Release.Name }} charts/bookstore -n {{ .Release.Namespace }} --wait
+
+回滚:
+  helm rollback {{ .Release.Name }} -n {{ .Release.Namespace }}

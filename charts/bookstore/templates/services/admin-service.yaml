@@ -1,0 +1,99 @@
+# admin-service Deployment + Service（原 k8s/services/admin-service.yaml，Day 19 收编）
+{{- if .Values.admin.enabled }}
+---
+# Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: admin-service
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: admin-service
+    {{- include "bookstore.labels" (dict "root" . "name" "admin-service") | nindent 4 }}
+spec:
+  replicas: {{ .Values.admin.replicaCount }}
+  selector:
+    matchLabels:
+      app: admin-service
+  template:
+    metadata:
+      labels:
+        app: admin-service
+      annotations:
+        # 配置变更 → 滚动更新（Day 16 技巧的 Helm 化，见 _helpers.tpl）
+        {{- include "bookstore.checksums" (dict "config" .Values.admin.config "secret" .Values.admin.secret) | nindent 8 }}
+    spec:
+      containers:
+        - name: admin-service
+          image: {{ .Values.admin.image.repository }}:{{ .Values.admin.image.tag }}
+          imagePullPolicy: {{ .Values.admin.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8084
+              protocol: TCP
+          env:
+            {{- range $name, $_ := .Values.admin.config }}
+            - name: {{ $name }}
+              valueFrom:
+                configMapKeyRef:
+                  name: admin-config
+                  key: {{ $name }}
+            {{- end }}
+            {{- range $name, $_ := .Values.admin.secret }}
+            - name: {{ $name }}
+              valueFrom:
+                secretKeyRef:
+                  name: admin-secret
+                  key: {{ $name }}
+            {{- end }}
+            # K8s 中不需要的配置，置空即禁用
+            - name: VAULT_ADDR
+              value: ""
+            - name: VAULT_TOKEN
+              value: ""
+            - name: VAULT_KV_PATH
+              value: ""
+          # admin 只依赖 postgres-order（代码未连接 RabbitMQ）
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8084
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8084
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8084
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.admin.resources | nindent 12 }}
+---
+# Service: ClusterIP（对外经 Gateway :80 路由）
+apiVersion: v1
+kind: Service
+metadata:
+  name: admin-service
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: admin-service
+    {{- include "bookstore.labels" (dict "root" . "name" "admin-service") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app: admin-service
+  ports:
+    - name: http
+      port: 8084
+      targetPort: 8084
+      protocol: TCP
+{{- end }}

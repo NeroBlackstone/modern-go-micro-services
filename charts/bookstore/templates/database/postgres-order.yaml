@@ -1,0 +1,136 @@
+# PostgreSQL for order-service & admin-service（共享 order_db）
+# 原 k8s/database/postgres-order.yaml，Day 19 收编
+{{- if .Values.postgresOrder.enabled }}
+---
+# ConfigMap: 非敏感配置
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-order-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "postgres-order") | nindent 4 }}
+data:
+  {{- range $key, $value := .Values.postgresOrder.config }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+---
+# Secret: 敏感配置
+apiVersion: v1
+kind: Secret
+metadata:
+  name: postgres-order-secret
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "postgres-order") | nindent 4 }}
+type: Opaque
+stringData:
+  {{- range $key, $value := .Values.postgresOrder.secret }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+---
+# PersistentVolumeClaim: 持久化存储（helm uninstall 时保留，见 03 篇）
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-order-data
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "postgres-order") | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: {{ .Values.postgresOrder.storage.size }}
+---
+# Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres-order
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: postgres-order
+    {{- include "bookstore.labels" (dict "root" . "name" "postgres-order") | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres-order
+  template:
+    metadata:
+      labels:
+        app: postgres-order
+    spec:
+      containers:
+        - name: postgres
+          image: {{ .Values.postgresOrder.image.repository }}:{{ .Values.postgresOrder.image.tag }}
+          imagePullPolicy: {{ .Values.postgresOrder.image.pullPolicy }}
+          ports:
+            - containerPort: 5432
+          env:
+            {{- range $key, $_ := .Values.postgresOrder.config }}
+            - name: {{ $key }}
+              valueFrom:
+                configMapKeyRef:
+                  name: postgres-order-config
+                  key: {{ $key }}
+            {{- end }}
+            {{- range $key, $_ := .Values.postgresOrder.secret }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-order-secret
+                  key: {{ $key }}
+            {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql
+          startupProbe:
+            exec:
+              command: ["pg_isready", "-U", {{ .Values.postgresOrder.config.POSTGRES_USER | quote }}, "-d", {{ .Values.postgresOrder.config.POSTGRES_DB | quote }}]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5   # 与 postgres-book 的原清单不对称（历史遗留），照抄现网避免滚动
+            failureThreshold: 10
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", {{ .Values.postgresOrder.config.POSTGRES_USER | quote }}, "-d", {{ .Values.postgresOrder.config.POSTGRES_DB | quote }}]
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", {{ .Values.postgresOrder.config.POSTGRES_USER | quote }}, "-d", {{ .Values.postgresOrder.config.POSTGRES_DB | quote }}]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+          # Day 18：requests = limits → Guaranteed QoS
+          resources:
+            {{- toYaml .Values.postgresOrder.resources | nindent 12 }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: postgres-order-data
+---
+# Service: ClusterIP
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-order
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: postgres-order
+    {{- include "bookstore.labels" (dict "root" . "name" "postgres-order") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app: postgres-order
+  ports:
+    - port: 5432
+      targetPort: 5432
+      protocol: TCP
+{{- end }}

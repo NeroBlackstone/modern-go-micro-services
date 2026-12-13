@@ -1,0 +1,137 @@
+# PostgreSQL for book-service（原 k8s/database/postgres-book.yaml，Day 19 收编）
+# Service 名 postgres-book 与 book.config 的 DATABASE_HOST 一致
+{{- if .Values.postgresBook.enabled }}
+---
+# ConfigMap: 非敏感配置
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-book-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "postgres-book") | nindent 4 }}
+data:
+  {{- range $key, $value := .Values.postgresBook.config }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+---
+# Secret: 敏感配置
+apiVersion: v1
+kind: Secret
+metadata:
+  name: postgres-book-secret
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "postgres-book") | nindent 4 }}
+type: Opaque
+stringData:
+  {{- range $key, $value := .Values.postgresBook.secret }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+---
+# PersistentVolumeClaim: 持久化存储
+# helm.sh/resource-policy: keep —— helm uninstall 不删数据卷（03 篇坑记录）
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-book-data
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "postgres-book") | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: {{ .Values.postgresBook.storage.size }}
+---
+# Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres-book
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: postgres-book
+    {{- include "bookstore.labels" (dict "root" . "name" "postgres-book") | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres-book
+  template:
+    metadata:
+      labels:
+        app: postgres-book
+    spec:
+      containers:
+        - name: postgres
+          image: {{ .Values.postgresBook.image.repository }}:{{ .Values.postgresBook.image.tag }}
+          imagePullPolicy: {{ .Values.postgresBook.image.pullPolicy }}
+          ports:
+            - containerPort: 5432
+          env:
+            {{- range $key, $_ := .Values.postgresBook.config }}
+            - name: {{ $key }}
+              valueFrom:
+                configMapKeyRef:
+                  name: postgres-book-config
+                  key: {{ $key }}
+            {{- end }}
+            {{- range $key, $_ := .Values.postgresBook.secret }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-book-secret
+                  key: {{ $key }}
+            {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql
+          # 探针命令从 values 派生：改库名/用户时探针跟着走，不会失联
+          startupProbe:
+            exec:
+              command: ["pg_isready", "-U", {{ .Values.postgresBook.config.POSTGRES_USER | quote }}, "-d", {{ .Values.postgresBook.config.POSTGRES_DB | quote }}]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 10
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", {{ .Values.postgresBook.config.POSTGRES_USER | quote }}, "-d", {{ .Values.postgresBook.config.POSTGRES_DB | quote }}]
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", {{ .Values.postgresBook.config.POSTGRES_USER | quote }}, "-d", {{ .Values.postgresBook.config.POSTGRES_DB | quote }}]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+          # Day 18：requests = limits → Guaranteed QoS，节点压力下最后被驱逐
+          resources:
+            {{- toYaml .Values.postgresBook.resources | nindent 12 }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: postgres-book-data
+---
+# Service: ClusterIP
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-book
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: postgres-book
+    {{- include "bookstore.labels" (dict "root" . "name" "postgres-book") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app: postgres-book
+  ports:
+    - port: 5432
+      targetPort: 5432
+      protocol: TCP
+{{- end }}

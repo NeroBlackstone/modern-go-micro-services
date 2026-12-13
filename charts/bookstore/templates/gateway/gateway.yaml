@@ -1,0 +1,20 @@
+# Day 17: Cilium Gateway API 入口（原 k8s/gateway/gateway.yaml，Day 19 收编）
+# GatewayClass 不用自己建——Cilium 安装时自动创建名为 "cilium" 的 GatewayClass。
+# Gateway 创建后 Cilium 生成同名前缀的 LoadBalancer Service，由 Envoy 数据面承载。
+{{- if .Values.gateway.enabled }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ .Values.gateway.name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "bookstore-gateway") | nindent 4 }}
+spec:
+  gatewayClassName: {{ .Values.gateway.className }}
+  listeners:
+    # 单个 HTTP 监听器。不设 listener 级 hostname，
+    # 放宽给各 HTTPRoute 自己声明 hostname（host 路由）
+    - name: http
+      protocol: HTTP
+      port: {{ .Values.gateway.port }}
+{{- end }}

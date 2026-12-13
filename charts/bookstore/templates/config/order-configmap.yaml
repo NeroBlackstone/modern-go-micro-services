@@ -1,0 +1,15 @@
+# order-service 非敏感配置（原 k8s/config/order-configmap.yaml，Day 19 收编）
+# 键名与 internal/order/config/config.go 中 configenv 覆盖的环境变量一一对应
+{{- if .Values.order.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: order-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "order-service") | nindent 4 }}
+data:
+  {{- range $key, $value := .Values.order.config }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+{{- end }}

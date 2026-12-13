@@ -1,0 +1,8 @@
+apiVersion: v2
+name: bookstore
+description: >
+  Day 19 · 现代微服务全栈（book/order/admin + 数据面 + Gateway 入口 + 容量/网络策略）
+  ——k8s/ 下 23 份手写清单的 Helm 收编版，见 docs/day19/
+type: application
+version: 0.19.0
+appVersion: "1.0.0"

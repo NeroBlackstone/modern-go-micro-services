@@ -14,21 +14,29 @@ info()  { echo -e "${GREEN}[INFO]${NC} $1"; }
 warn()  { echo -e "${YELLOW}[WARN]${NC} $1"; }
 error() { echo -e "${RED}[ERROR]${NC} $1"; exit 1; }
 
-# 计算配置文件内容哈希（取前 16 位），用于 Pod 模板的 checksum 注解。
-# ConfigMap/Secret 更新不会重启 Pod，哈希变了 apply 时模板就变了 → 自动滚动更新。
-file_hash() { sha256sum "$1" | cut -c1-16; }
-
-# 渲染 Deployment：把 checksum 的 PLACEHOLDER 替换为配置文件真实哈希
-render() {
-  local src="$1"
-  shift
-  # 剩余参数: "注解名:配置文件" 对
-  local sed_args=()
-  while [ $# -gt 0 ]; do
-    local key="$1" file="$2"; shift 2
-    sed_args+=(-e "s|${key}: \"PLACEHOLDER\"|${key}: \"$(file_hash "$file")\"|")
+# Day 19：给已存在的存量资源补 Helm ownership 注解/标签（kubectl apply → Helm 迁移，幂等）。
+# 没有它们，helm upgrade 会拒绝接管：资源已存在且无归属元数据 → invalid ownership metadata。
+# 幂等实现：已有 managed-by=Helm 的资源直接跳过，只补缺的。
+adopt_helm_ownership() {
+  kubectl get namespace bookstore >/dev/null 2>&1 || return 0   # 新集群：无事可做
+  local kinds=(configmap secret persistentvolumeclaim deployment service \
+               horizontalpodautoscaler poddisruptionbudget networkpolicy \
+               ciliumnetworkpolicy gateway httproute)
+  local adopted=0 res managed
+  for kind in "${kinds[@]}"; do
+    while IFS= read -r res; do
+      [ -n "$res" ] || continue
+      managed=$(kubectl get "$res" -n bookstore -o jsonpath='{.metadata.labels.app\.kubernetes\.io/managed-by}' 2>/dev/null)
+      [ "$managed" = "Helm" ] && continue
+      kubectl annotate "$res" -n bookstore \
+        meta.helm.sh/release-name=bookstore \
+        meta.helm.sh/release-namespace=bookstore --overwrite >/dev/null
+      kubectl label "$res" -n bookstore app.kubernetes.io/managed-by=Helm --overwrite >/dev/null
+      adopted=$((adopted + 1))
+    done < <(kubectl get "$kind" -n bookstore -o name 2>/dev/null)
   done
-  sed "${sed_args[@]}" "$src"
+  [ "$adopted" -gt 0 ] && info "已接管 $adopted 个存量资源（kubectl apply → Helm，见 docs/day19/03）"
+  return 0
 }
 
 # 导入镜像到 k3d 集群。
@@ -129,43 +137,19 @@ case $ACTION in
       fi
     done
 
-    info "=== Step 5: 部署应用 ==="
-    kubectl apply -f k8s/namespace.yaml
-    kubectl apply -f k8s/database/postgres.yaml
-    kubectl apply -f k8s/database/postgres-order.yaml
-    kubectl apply -f k8s/cache/redis.yaml
-    kubectl apply -f k8s/messaging/rabbitmq.yaml
-    kubectl apply -f k8s/config/book-configmap.yaml
-    kubectl apply -f k8s/config/book-secret.yaml
-    kubectl apply -f k8s/config/order-configmap.yaml
-    kubectl apply -f k8s/config/order-secret.yaml
-    kubectl apply -f k8s/config/admin-configmap.yaml
-    kubectl apply -f k8s/config/admin-secret.yaml
-    kubectl apply -f k8s/services/book-service.yaml
-    # order/admin 的 Deployment 需要渲染配置哈希注解后再 apply
-    render k8s/services/order-service.yaml \
-      checksum/order-config k8s/config/order-configmap.yaml \
-      checksum/order-secret k8s/config/order-secret.yaml | kubectl apply -f -
-    render k8s/services/admin-service.yaml \
-      checksum/admin-config k8s/config/admin-configmap.yaml \
-      checksum/admin-secret k8s/config/admin-secret.yaml | kubectl apply -f -
-    # Gateway API 入口：Gateway + 按 hostname 分发的 HTTPRoute
-    kubectl apply -f k8s/gateway/gateway.yaml
-    kubectl apply -f k8s/gateway/httproutes.yaml
-
-    # Day 18：容量管理（HPA + PDB）
-    # 注意顺序：HPA 接管后 Deployment 的 replicas 字段只是初始值，
-    # 重复 apply 会把副本数改回清单值（见 docs/day18/03-implementation.md）
-    kubectl apply -f k8s/autoscaling/hpa.yaml
-    kubectl apply -f k8s/autoscaling/pdb.yaml
-
-    # Day 18：NetworkPolicy（先放行后拒绝——顺序有讲究）
-    # allow-gateway 是 CiliumNetworkPolicy（fromEntities: ingress，实测唯一写法）
-    # default-deny 必须最后 apply：先 allow 验证无害，再收紧默认拒绝
-    kubectl apply -f k8s/network/allow-gateway.yaml
-    kubectl apply -f k8s/network/allow-mesh.yaml
-    kubectl apply -f k8s/network/allow-debug.yaml
-    kubectl apply -f k8s/network/default-deny.yaml
+    info "=== Step 5: 部署应用 (Helm chart) ==="
+    # Day 19：23 份清单收编进 charts/bookstore，一条 helm upgrade 替代 20+ 条 kubectl apply。
+    # 命名空间由 --create-namespace 创建（namespace 不进 chart，见 docs/day19/02 决策 4）。
+    # 注意：replicas 是初始值语义，HPA 接管后 upgrade 会打回再由 HPA 接管（Day 18 坑 3，行为不变）。
+    helm lint charts/bookstore
+    adopt_helm_ownership
+    # --force-conflicts：Helm 4 用 Server-Side Apply，存量资源的 fieldsV1 里
+    # 还残留 kubectl-client-side-apply 的字段归属，值一改就 409（Day 19 rev1/rev3 实测）。
+    # 本集群 Helm 是唯一写者，force 改写归属是安全的；多人协作集群慎用（会掩盖真实冲突）。
+    helm upgrade --install bookstore charts/bookstore \
+      --namespace bookstore --create-namespace \
+      --force-conflicts \
+      --wait --timeout 5m
 
     info "=== Step 6: 等待 Pod 就绪 ==="
     kubectl wait --for=condition=ready pod -l app=postgres-book -n bookstore --timeout=60s
@@ -194,8 +178,18 @@ case $ACTION in
     info "=== 集群状态 ==="
     kubectl get nodes
     echo ""
+    info "=== Helm release ==="
+    helm list -n bookstore
+    echo ""
     info "=== bookstore 命名空间 ==="
     kubectl get all -n bookstore
+    ;;
+
+  lint)
+    # 渲染体检：不碰集群，改 values/chart 后先过这关（见 docs/day19/04）
+    helm lint charts/bookstore
+    COUNT=$(helm template bookstore charts/bookstore -n bookstore | grep -c '^kind:')
+    info "helm template 渲染通过：$COUNT 个资源"
     ;;
 
   logs)
@@ -212,6 +206,13 @@ case $ACTION in
     ;;
 
   test)
+    info "=== 0. Helm release 检查 ==="
+    helm status bookstore -n bookstore >/dev/null 2>&1 || \
+      error "Helm release 'bookstore' 不存在——先跑 task k8s-deploy（Day 19 起清单由 Helm 管理）"
+    REL_STATUS=$(helm list -n bookstore -f '^bookstore$' -o json | grep -o '"status":"[^"]*"' | head -1)
+    info "release: bookstore ${REL_STATUS}"
+    echo "$REL_STATUS" | grep -q deployed || error "release 状态不是 deployed"
+
     info "=== 1. Gateway 入口测试 (localhost:80) ==="
     for host in order admin; do
       info "Host: ${host}.bookstore.local /health:"
@@ -246,7 +247,7 @@ case $ACTION in
     NP_COUNT=$(kubectl get netpol -n bookstore --no-headers 2>/dev/null | wc -l)
     CNP_COUNT=$(kubectl get ciliumnetworkpolicy -n bookstore --no-headers 2>/dev/null | wc -l)
     info "标准 NetworkPolicy: ${NP_COUNT} 条, CiliumNetworkPolicy: ${CNP_COUNT} 条"
-    [ "$NP_COUNT" -ge 9 ] || error "NetworkPolicy 数量不对（预期 ≥9，见 k8s/network/）"
+    [ "$NP_COUNT" -ge 9 ] || error "NetworkPolicy 数量不对（预期 ≥9，见 charts/bookstore/templates/network/）"
     [ "$CNP_COUNT" -ge 2 ] || error "CiliumNetworkPolicy 缺失（gateway 放行必须用 CNP）"
     # 反向语义冒烟：白名单外的 Pod 打 DB 应超时（不真打，靠策略数量 + 上面正向链路双确认）
     info "NetworkPolicy 就绪（正向链路已通 = 白名单生效）"
@@ -281,12 +282,13 @@ case $ACTION in
     ;;
 
   *)
-    echo "用法: $0 {deploy|status|logs|test|port-forward|hubble|delete}"
+    echo "用法: $0 {deploy|status|lint|logs|test|port-forward|hubble|delete}"
     echo ""
-    echo "  deploy       - 创建 Cilium 集群并部署所有服务（CRDs + Cilium + Gateway）"
-    echo "  status       - 查看部署状态"
+    echo "  deploy       - 创建 Cilium 集群并以 Helm 部署全部服务（CRDs + Cilium + chart）"
+    echo "  status       - 查看部署状态（含 Helm release）"
+    echo "  lint         - helm lint + template 渲染体检（不碰集群）"
     echo "  logs         - 查看日志 (logs [book-service|order-service|admin-service|redis|rabbitmq|cilium|hubble-relay|hubble-ui])"
-    echo "  test         - Gateway 入口 + 健康检查 + HPA/NetworkPolicy 冒烟"
+    echo "  test         - Helm release + Gateway 入口 + 健康检查 + HPA/NetworkPolicy 冒烟"
     echo "  port-forward - 转发 book gRPC 到本地（order/admin 走 Gateway :80）"
     echo "  hubble       - 检查 Hubble UI (localhost:12000，NodePort 直达)"
     echo "  delete       - 删除集群"

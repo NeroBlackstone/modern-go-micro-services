@@ -1,0 +1,68 @@
+# HPA（HorizontalPodAutoscaler）：按 CPU 利用率自动扩缩副本
+# 原 k8s/autoscaling/hpa.yaml，Day 19 收编（Day 18 · 见 docs/day18/01-concepts.md）
+#
+# 关键语义：
+#   - metrics: Resource/cpu utilization 的分母是 **requests**（不是 limits）
+#   - replicas 字段只是"初始值"：HPA 接管后 upgrade 不应再把它当期望值
+#   - admin-service 不加 HPA（values 里 autoscaling.enabled: false）
+{{- if .Values.order.autoscaling.enabled }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: order-service-hpa
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: order-service
+    {{- include "bookstore.labels" (dict "root" . "name" "order-service") | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: order-service
+  minReplicas: {{ .Values.order.autoscaling.minReplicas }}
+  maxReplicas: {{ .Values.order.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization        # ← 分母 = Pod 的 cpu requests，不是 limits
+          averageUtilization: {{ .Values.order.autoscaling.targetCPUUtilization }}
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: {{ .Values.order.autoscaling.scaleUpStabilizationWindowSeconds }}
+    scaleDown:
+      # 默认 300s：压测停了不会马上缩——防抖设计，不是坏了（Day 18 坑 4）
+      stabilizationWindowSeconds: {{ .Values.order.autoscaling.scaleDownStabilizationWindowSeconds }}
+{{- end }}
+{{- if .Values.book.autoscaling.enabled }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: book-service-hpa
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: book-service
+    {{- include "bookstore.labels" (dict "root" . "name" "book-service") | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: book-service
+  minReplicas: {{ .Values.book.autoscaling.minReplicas }}
+  maxReplicas: {{ .Values.book.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.book.autoscaling.targetCPUUtilization }}
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: {{ .Values.book.autoscaling.scaleUpStabilizationWindowSeconds }}
+    scaleDown:
+      stabilizationWindowSeconds: {{ .Values.book.autoscaling.scaleDownStabilizationWindowSeconds }}
+{{- end }}

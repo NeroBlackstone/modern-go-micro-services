@@ -1,0 +1,72 @@
+# Day 17: 按 hostname 把流量分发到 order / admin
+# 原 k8s/gateway/httproutes.yaml，Day 19 收编
+# hostname 由 .Values.domain 派生：order.{{ .Values.domain }}
+#
+# book-service 暂不过网关：它是 gRPC（9092）+ metrics（9093），
+# 走 Gateway 需要 GRPCRoute（experimental channel），仍用 task k8s-pf 调试。
+{{- if .Values.gateway.enabled }}
+---
+{{- if .Values.order.enabled }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: order-route
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "order-service") | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.gateway.name }}
+  hostnames:
+    - order.{{ .Values.domain }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      # CORS 在网关（Envoy）统一处理：预检 OPTIONS 在此短路，
+      # 不打到后端，服务零改造。要限定前端源时把 "*" 换成具体源。
+      filters:
+        - type: CORS
+          cors:
+            allowOrigins:
+              - "*"
+            allowMethods: [GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS]
+            allowHeaders: [Origin, Content-Type, Accept, Authorization]
+            maxAge: 86400
+      backendRefs:
+        - name: order-service
+          port: 8080
+{{- end }}
+---
+{{- if .Values.admin.enabled }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: admin-route
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "admin-service") | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.gateway.name }}
+  hostnames:
+    - admin.{{ .Values.domain }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      filters:
+        - type: CORS
+          cors:
+            allowOrigins:
+              - "*"
+            allowMethods: [GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS]
+            allowHeaders: [Origin, Content-Type, Accept, Authorization]
+            maxAge: 86400
+      backendRefs:
+        - name: admin-service
+          port: 8084
+{{- end }}
+{{- end }}

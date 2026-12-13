@@ -1,0 +1,16 @@
+# admin-service 非敏感配置（原 k8s/config/admin-configmap.yaml，Day 19 收编）
+# 与 order-service 共享同一个 postgres-order / order_db；
+# 代码未连接 RabbitMQ，所以没有 RABBITMQ_* 键（配置文件里的 rabbitmq 段是遗留声明）
+{{- if .Values.admin.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: admin-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "admin-service") | nindent 4 }}
+data:
+  {{- range $key, $value := .Values.admin.config }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+{{- end }}

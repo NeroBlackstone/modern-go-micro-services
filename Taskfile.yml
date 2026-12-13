@@ -85,6 +85,10 @@ tasks:
     desc: View K8s deployment status
     cmd: bash scripts/k8s-deploy.sh status
 
+  k8s-lint:
+    desc: "Helm lint + template render check (no cluster)"
+    cmd: bash scripts/k8s-deploy.sh lint
+
   k8s-logs:
     desc: "View K8s logs - usage: task k8s-logs SERVICE_NAME (cilium/hubble-* also supported)"
     cmd: bash scripts/k8s-deploy.sh logs {{.CLI_ARGS}}

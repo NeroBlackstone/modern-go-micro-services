@@ -9,7 +9,7 @@ DURATION=${2:-60}
 URL="http://localhost/api/v1/orders"
 HOST_HEADER="Host: order.bookstore.local"
 
-# 签发测试 JWT（密钥 = k8s/config/order-secret.yaml 的 JWT_SECRET，同 Day 16/17）
+# 签发测试 JWT（密钥 = charts/bookstore/values.yaml 里 order.secret.JWT_SECRET，同 Day 16/17）
 TOKEN=$(python3 - <<'EOF'
 import hmac, hashlib, base64, json, time
 def b64(d): return base64.urlsafe_b64encode(d).rstrip(b'=')

@@ -1,0 +1,3 @@
+# 打包时忽略（helm lint / helm template 不受影响，仅影响 helm package）
+*.tgz
+.DS_Store
