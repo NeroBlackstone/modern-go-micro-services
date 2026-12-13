@@ -81,7 +81,8 @@ spec:
           resources:
             {{- toYaml .Values.book.resources | nindent 12 }}
 ---
-# Service: ClusterIP（集群内部访问；metrics 9093 给 Day 20 Prometheus 抓取）
+# Service: ClusterIP（集群内部访问；9093 是健康检查端口——Day 20 起指标走 OTLP，
+# /metrics 路由已删，Prometheus 不再抓服务）
 apiVersion: v1
 kind: Service
 metadata:

@@ -2,9 +2,9 @@ package resilience
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
-	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -45,14 +45,14 @@ func DefaultCircuitBreakerConfig(name string) CircuitBreakerConfig {
 }
 
 // NewCircuitBreaker 创建熔断器
-func NewCircuitBreaker(cfg CircuitBreakerConfig, logger *zap.Logger) *gobreaker.CircuitBreaker[any] {
+func NewCircuitBreaker(cfg CircuitBreakerConfig, logger *slog.Logger) *gobreaker.CircuitBreaker[any] {
 	onStateChange := cfg.OnStateChange
 	if onStateChange == nil {
 		onStateChange = func(name string, from, to gobreaker.State) {
 			logger.Info("circuit breaker state changed",
-				zap.String("name", name),
-				zap.String("from", from.String()),
-				zap.String("to", to.String()),
+				"name", name,
+				"from", from.String(),
+				"to", to.String(),
 			)
 		}
 	}

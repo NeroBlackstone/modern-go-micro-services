@@ -392,11 +392,27 @@ services:
     container_name: bookstore-tempo
     ports:
       - "3200:3200" # Tempo HTTP API
-      - "4318:4318" # OTLP HTTP（接收 traces）
+      # 4318 不再映射到宿主机：Day 20 起 OTLP 入口是 otelcol，
+      # traces 经 Collector 中转进 Tempo（容器网络内 tempo:4318 直达）
     volumes:
       - ./configs/tempo.yml:/etc/tempo/tempo.yml
       - tempo_data:/var/tempo
     command: -config.file=/etc/tempo/tempo.yml
+
+  # OTel Collector（Day 20：traces/metrics 统一采集入口）
+  # 服务的 cfg.OTLP.Endpoint = otelcol:4318，配置见 configs/otel-collector-compose.yml
+  otelcol:
+    image: otel/opentelemetry-collector-contrib:latest
+    container_name: bookstore-otelcol
+    command: ["--config=/etc/otelcol/config.yml"]
+    volumes:
+      - ./configs/otel-collector-compose.yml:/etc/otelcol/config.yml:ro
+    ports:
+      - "4318:4318" # OTLP HTTP（调试可直连：curl localhost:4318）
+      - "8888:8888" # Collector 自身指标（pipeline 健康度）
+    depends_on:
+      - tempo
+      - prometheus
 
   # ==================== 监控服务 ====================
 
@@ -417,9 +433,10 @@ services:
       - '--web.console.templates=/etc/prometheus/consoles'
       - '--storage.tsdb.retention.time=200h'
       - '--web.enable-lifecycle'
-    depends_on:
-      - book-service
-      - order-service
+      # Day 20：指标改为 Collector 推送（prometheusremotewrite），必须开接收器
+      - '--web.enable-remote-write-receiver'
+    # 不 depends_on otelcol：会与 otelcol→prometheus 成环（compose 拒绝启动）；
+    # Collector 推送失败会自动重试，启动顺序无所谓
 
   # Grafana 可视化
   grafana:
@@ -464,7 +481,7 @@ services:
         condition: service_healthy
       consul:
         condition: service_healthy
-      tempo:
+      otelcol:
         condition: service_started
       vault-init:
         condition: service_completed_successfully
@@ -514,7 +531,7 @@ services:
         condition: service_healthy
       consul:
         condition: service_healthy
-      tempo:
+      otelcol:
         condition: service_started
       book-service:
         condition: service_started
@@ -557,7 +574,7 @@ services:
         condition: service_healthy
       consul:
         condition: service_healthy
-      tempo:
+      otelcol:
         condition: service_started
       oathkeeper:
         condition: service_started

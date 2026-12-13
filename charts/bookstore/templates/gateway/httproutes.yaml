@@ -2,7 +2,7 @@
 # 原 k8s/gateway/httproutes.yaml，Day 19 收编
 # hostname 由 .Values.domain 派生：order.{{ .Values.domain }}
 #
-# book-service 暂不过网关：它是 gRPC（9092）+ metrics（9093），
+# book-service 暂不过网关：它是 gRPC（9092）+ 健康检查（9093），
 # 走 Gateway 需要 GRPCRoute（experimental channel），仍用 task k8s-pf 调试。
 {{- if .Values.gateway.enabled }}
 ---

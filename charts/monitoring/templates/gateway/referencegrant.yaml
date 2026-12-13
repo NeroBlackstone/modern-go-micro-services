@@ -1,0 +1,23 @@
+# ReferenceGrant：放行跨命名空间的 Gateway API 引用（Day 20）
+#
+# 场景：bookstore 命名空间的 HTTPRoute（grafana-route）要引用本命名空间的 grafana Service。
+# Gateway API 规则：跨命名空间引用必须在【被引用资源所在命名空间】建 ReferenceGrant
+#   → HTTPRoute 在 bookstore，Service 在 monitoring → Grant 建在 monitoring（就是这里）。
+# 没有它，cilium-envoy 会拒绝该 backendRef，Grafana 入口 500/404。
+{{- if .Values.gatewayReferenceGrant.enabled }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: ReferenceGrant
+metadata:
+  name: allow-bookstore-routes
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "monitoring.labels" (dict "root" . "name" "gateway") | nindent 4 }}
+spec:
+  from:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      namespace: {{ .Values.gatewayReferenceGrant.fromNamespace }}
+  to:
+    - group: ""
+      kind: Service
+{{- end }}

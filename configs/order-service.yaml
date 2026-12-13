@@ -37,8 +37,8 @@ vault:
   kv_path: "${VAULT_KV_PATH}"
   enabled: true
 
-tracing:
-  endpoint: "tempo:4318"
+otlp:
+  endpoint: "otelcol:4318"  # Day 20: OTLP 统一出口（Collector），traces+metrics 共用
 
 log:
   level: info

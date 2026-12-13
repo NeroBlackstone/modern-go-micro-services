@@ -4,14 +4,14 @@
 #
 # 矩阵（入站方向）：
 #   book-service:9092  ← order-service (gRPC)
-#   book-service:9093  ← metrics 抓取（Day 20 Prometheus 预留）
+#   book-service:9093  ← 健康检查（/metrics 已随 Day 20 指标改走 OTLP 删除）
 #   postgres-book:5432 ← book-service
 #   postgres-order:5432← order-service, admin-service
 #   redis:6379         ← book-service
 #   rabbitmq:5672      ← order-service (producer；admin/book 不连 MQ，已 grep 确认)
 {{- if .Values.networkPolicies.enabled }}
 ---
-# order → book (gRPC 9092) + metrics 9093
+# order → book (gRPC 9092) + 9093 健康检查
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

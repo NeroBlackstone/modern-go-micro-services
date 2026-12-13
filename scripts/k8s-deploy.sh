@@ -118,6 +118,8 @@ case $ACTION in
       --set hubble.ui.enabled=true \
       --set hubble.ui.service.type=NodePort \
       --set hubble.ui.service.nodePort=30120 \
+      --set 'hubble.metrics.enabled={dns,drop,tcp,http,port-distribution}' \
+      --set prometheus.enabled=true \
       --wait --timeout 10m
     kubectl -n kube-system rollout status ds/cilium --timeout=120s
     kubectl wait --for=condition=Ready node --all --timeout=120s
@@ -129,7 +131,10 @@ case $ACTION in
     docker build --target admin-service -t bookstore-admin-service:latest .
     import_images bookstore-book-service:latest bookstore-order-service:latest bookstore-admin-service:latest
     # 基础设施镜像本地已有则直接导入，避免集群内再从 Docker Hub 拉取
-    for img in postgres:18-alpine redis:8-alpine rabbitmq:4-management-alpine; do
+    # （Day 20 起监控栈镜像同策略：本地有就导入，没有走 k3d 镜像加速拉取）
+    for img in postgres:18-alpine redis:8-alpine rabbitmq:4-management-alpine \
+               grafana/tempo:latest grafana/grafana:latest grafana/loki:latest \
+               prom/prometheus:latest otel/opentelemetry-collector-contrib:latest; do
       if docker image inspect "$img" >/dev/null 2>&1; then
         import_images "$img"
       else
@@ -142,6 +147,7 @@ case $ACTION in
     # 命名空间由 --create-namespace 创建（namespace 不进 chart，见 docs/day19/02 决策 4）。
     # 注意：replicas 是初始值语义，HPA 接管后 upgrade 会打回再由 HPA 接管（Day 18 坑 3，行为不变）。
     helm lint charts/bookstore
+    helm lint charts/monitoring
     adopt_helm_ownership
     # --force-conflicts：Helm 4 用 Server-Side Apply，存量资源的 fieldsV1 里
     # 还残留 kubectl-client-side-apply 的字段归属，值一改就 409（Day 19 rev1/rev3 实测）。
@@ -150,6 +156,17 @@ case $ACTION in
       --namespace bookstore --create-namespace \
       --force-conflicts \
       --wait --timeout 5m
+
+    info "=== Step 5b: 部署监控栈 (charts/monitoring) ==="
+    # Day 20：独立 Release（-n monitoring）——监控是集群级设施，
+    # 不随 helm uninstall bookstore 消失；两 chart 仅由 HTTPRoute/ReferenceGrant 耦合。
+    helm upgrade --install monitoring charts/monitoring \
+      --namespace monitoring --create-namespace \
+      --force-conflicts \
+      --wait --timeout 5m
+    # OTLP 出口要等 Collector 就绪（服务启动即推送，Collector 没起来只丢首批数据，
+    # OTLP 客户端会自动重试——但先等一步能让 test 阶段的验证一把过）
+    kubectl wait --for=condition=ready pod -l app=opentelemetry-collector -n monitoring --timeout=120s
 
     info "=== Step 6: 等待 Pod 就绪 ==="
     kubectl wait --for=condition=ready pod -l app=postgres-book -n bookstore --timeout=60s
@@ -180,16 +197,23 @@ case $ACTION in
     echo ""
     info "=== Helm release ==="
     helm list -n bookstore
+    helm list -n monitoring 2>/dev/null || true
     echo ""
     info "=== bookstore 命名空间 ==="
     kubectl get all -n bookstore
+    echo ""
+    info "=== monitoring 命名空间 ==="
+    kubectl get all -n monitoring 2>/dev/null || warn "monitoring 未部署（Day 20 起由 task k8s-deploy 创建）"
     ;;
 
   lint)
     # 渲染体检：不碰集群，改 values/chart 后先过这关（见 docs/day19/04）
     helm lint charts/bookstore
     COUNT=$(helm template bookstore charts/bookstore -n bookstore | grep -c '^kind:')
-    info "helm template 渲染通过：$COUNT 个资源"
+    info "bookstore 渲染通过：$COUNT 个资源"
+    helm lint charts/monitoring
+    MCOUNT=$(helm template monitoring charts/monitoring -n monitoring | grep -c '^kind:')
+    info "monitoring 渲染通过：$MCOUNT 个资源"
     ;;
 
   logs)
@@ -200,6 +224,9 @@ case $ACTION in
       cilium-operator) NS=kube-system; LBL="name=cilium-operator" ;;
       hubble-relay)    NS=kube-system; LBL="k8s-app=hubble-relay" ;;
       hubble-ui)       NS=kube-system; LBL="k8s-app=hubble-ui" ;;
+      # Day 20 监控栈（monitoring 命名空间）
+      otelcol|opentelemetry-collector) NS=monitoring; LBL="app=opentelemetry-collector" ;;
+      prometheus|tempo|loki|grafana)   NS=monitoring; LBL="app=$POD" ;;
       *)               NS=bookstore;   LBL="app=$POD" ;;
     esac
     kubectl logs -n "$NS" -l "$LBL" --tail=50 -f
@@ -252,6 +279,65 @@ case $ACTION in
     # 反向语义冒烟：白名单外的 Pod 打 DB 应超时（不真打，靠策略数量 + 上面正向链路双确认）
     info "NetworkPolicy 就绪（正向链路已通 = 白名单生效）"
 
+    info "=== 5. 监控栈冒烟 (Day 20) ==="
+    # 5.1 全组件就绪
+    for d in prometheus tempo loki grafana; do
+      kubectl rollout status "deployment/$d" -n monitoring --timeout=60s >/dev/null || \
+        error "monitoring/$d 未就绪"
+    done
+    kubectl rollout status daemonset/opentelemetry-collector -n monitoring --timeout=60s >/dev/null || \
+      error "opentelemetry-collector DaemonSet 未就绪"
+    info "监控栈 5 组件全部就绪"
+
+    # 5.2 Grafana 入口（Gateway 跨 ns backendRef + ReferenceGrant 的端到端验证）
+    GH=$(curl -sf -H "Host: grafana.bookstore.local" http://localhost/api/health) || \
+      error "Grafana 网关入口不通（查 ReferenceGrant / grafana-route：kubectl get referencegrant -n monitoring）"
+    echo "$GH" | grep -q '"database": *"ok"' || error "Grafana /api/health 异常: $GH"
+    info "Grafana 入口 (grafana.bookstore.local): $GH"
+
+    # 5.3 灌一点业务流量（生成 HTTP 指标 + 日志 + 链路）
+    for i in 1 2 3; do
+      curl -sf -H "Host: order.bookstore.local" http://localhost/health >/dev/null
+    done
+    info "已灌 3 次 /health 流量，等一个指标推送周期 (25s)..."
+    sleep 25
+
+    # 5.4 Prometheus：业务指标已从"服务→Collector→remote write"到达
+    MQ=$(kubectl exec -n monitoring deploy/prometheus -- \
+      wget -qO- 'http://localhost:9090/api/v1/query?query=http_requests_total' 2>/dev/null) || \
+      error "Prometheus 查询执行失败（镜像里没有 wget？改用 promtool）"
+    echo "$MQ" | grep -q '"status":"success"' || error "Prometheus 查询返回非 success: $MQ"
+    echo "$MQ" | grep -q 'http_requests_total' || \
+      warn "http_requests_total 暂无样本（OTLP 推送在途，稍后重跑 task k8s-test）"
+    info "Prometheus ← OTLP 指标链路 OK"
+
+    # 5.5 Prometheus：Collector 代抓的 cilium 指标（Hubble 接入监控栈的验证）
+    # up==1 才算真抓到——只 grep "status:success" 会把"空结果"误判成通过（实测踩过）
+    CQ=$(kubectl exec -n monitoring deploy/prometheus -- \
+      wget -qO- 'http://localhost:9090/api/v1/query?query=up%7Bjob%3D%22cilium%22%7D' 2>/dev/null) || true
+    if echo "$CQ" | grep -qE '"value":\[[0-9.]+,"1"\]'; then
+      info "Collector 代抓 cilium:9962 OK (up=1)"
+    else
+      error "cilium 指标未抓到（需 prometheus.enabled=true + hubble.metrics.enabled，见 scripts/k8s-deploy.sh）"
+    fi
+
+    # 5.6 Loki：bookstore 的容器日志已到达（filelog → k8sattributes → OTLP → Loki）
+    # 注意：loki/tempo 镜像是 distroless（无 sh/wget），统一借 prometheus Pod 当 HTTP 客户端
+    LL=$(kubectl exec -n monitoring deploy/prometheus -- \
+      wget -qO- 'http://loki:3100/loki/api/v1/labels' 2>/dev/null) || \
+      error "Loki /labels 查询失败"
+    echo "$LL" | grep -q 'k8s_namespace_name' || \
+      warn "Loki 还没有 k8s_namespace_name 标签（日志在途，稍后重跑）"
+    info "Loki 日志链路: $LL"
+
+    # 5.7 Tempo：服务的链路已到达（服务→Collector→Tempo）
+    TS=$(kubectl exec -n monitoring deploy/prometheus -- \
+      wget -qO- 'http://tempo:3200/api/search?limit=5' 2>/dev/null) || \
+      warn "Tempo /api/search 查询失败"
+    echo "$TS" | grep -q '"traces":\[{' && info "Tempo 链路到达 OK" || \
+      warn "Tempo 暂无 trace（等推送/重试 task k8s-test）"
+
+    info "监控栈验证完成（Grafana: curl -H 'Host: grafana.bookstore.local' http://localhost/api/health）"
     info "gRPC/业务验证: bash scripts/k8s-deploy.sh port-forward（见 docs/day17/04-testing-guide.md）"
     info "HPA 压测演示:   bash scripts/k8s-load.sh（见 docs/day18/04-testing-guide.md）"
     ;;

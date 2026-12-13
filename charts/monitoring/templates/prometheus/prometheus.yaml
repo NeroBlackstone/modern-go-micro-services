@@ -1,0 +1,113 @@
+# Prometheus：ConfigMap + PVC + Deployment + Service（Day 20）
+# 角色转变：Day 7-9 它自己抓 3 个 job；现在抓取全部上收 OTel Collector，
+# 它只收 remote write（Collector 推的指标 + Tempo 回写的 span metrics）——
+# 所以必须开 --web.enable-remote-write-receiver，否则两路写入全部 403。
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "monitoring.labels" (dict "root" . "name" "prometheus") | nindent 4 }}
+data:
+  prometheus.yml: |
+{{ .Files.Get "files/prometheus.yml" | indent 4 }}
+  alert-rules.yml: |
+{{ .Files.Get "files/alert-rules.yml" | indent 4 }}
+---
+# 持久化 TSDB（helm uninstall 保留数据，与 Day 19 数据面同款约定）
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: prometheus-data
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "monitoring.labels" (dict "root" . "name" "prometheus") | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: {{ .Values.prometheus.storage.size }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: prometheus
+    {{- include "monitoring.labels" (dict "root" . "name" "prometheus") | nindent 4 }}
+spec:
+  replicas: 1                      # 单副本 TSDB：数据在 PVC 里，多副本要上远端存储/分片（超出教学范围）
+  selector:
+    matchLabels:
+      app: prometheus
+  template:
+    metadata:
+      labels:
+        app: prometheus
+      annotations:
+        checksum/config: {{ .Files.Get "files/prometheus.yml" | sha256sum | quote }}
+        checksum/rules: {{ .Files.Get "files/alert-rules.yml" | sha256sum | quote }}
+    spec:
+      containers:
+        - name: prometheus
+          image: "{{ .Values.prometheus.image.repository }}:{{ .Values.prometheus.image.tag }}"
+          imagePullPolicy: {{ .Values.prometheus.image.pullPolicy }}
+          args:
+            - '--config.file=/etc/prometheus/prometheus.yml'
+            - '--storage.tsdb.path=/prometheus'
+            - '--storage.tsdb.retention.time=200h'
+            - '--web.enable-lifecycle'
+            # Day 20 新增：接收 Collector / Tempo 的 remote write
+            - '--web.enable-remote-write-receiver'
+          ports:
+            - name: http
+              containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: 9090
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: 9090
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            {{- toYaml .Values.prometheus.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+              readOnly: true
+            - name: data
+              mountPath: /prometheus
+      volumes:
+        - name: config
+          configMap:
+            name: prometheus-config
+        - name: data
+          persistentVolumeClaim:
+            claimName: prometheus-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "monitoring.labels" (dict "root" . "name" "prometheus") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app: prometheus
+  ports:
+    - name: http
+      port: 9090
+      targetPort: 9090

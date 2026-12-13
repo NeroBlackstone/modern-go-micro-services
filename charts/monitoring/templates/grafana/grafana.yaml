@@ -1,0 +1,148 @@
+# Grafana：数据源/看板 Provisioning + PVC + Deployment + Service（Day 20）
+# 三个 ConfigMap 各管一段（Day 19 的"配置分件"思路）：
+#   datasources       → /etc/grafana/provisioning/datasources（Prometheus/Tempo/Loki）
+#   dashboards-provider → /etc/grafana/provisioning/dashboards（看板扫描器）
+#   dashboards        → /etc/grafana/provisioning/dashboards-json（JSON 本体）
+{{- if .Values.grafana.enabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-datasources
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "monitoring.labels" (dict "root" . "name" "grafana") | nindent 4 }}
+data:
+  datasources.yml: |
+{{ .Files.Get "files/grafana/datasources.yml" | indent 4 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards-provider
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "monitoring.labels" (dict "root" . "name" "grafana") | nindent 4 }}
+data:
+  dashboards.yml: |
+{{ .Files.Get "files/grafana/dashboards-provider.yml" | indent 4 }}
+---
+# 看板 JSON（compose 时代的两个看板原样迁入；${DS_PROMETHEUS} 残留已在 chart 副本中修掉）
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "monitoring.labels" (dict "root" . "name" "grafana") | nindent 4 }}
+data:
+  observability.json: |
+{{ .Files.Get "files/grafana/observability.json" | indent 4 }}
+  fault-tolerance.json: |
+{{ .Files.Get "files/grafana/fault-tolerance.json" | indent 4 }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: grafana-data
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "monitoring.labels" (dict "root" . "name" "grafana") | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: {{ .Values.grafana.storage.size }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: grafana
+    {{- include "monitoring.labels" (dict "root" . "name" "grafana") | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: grafana
+  template:
+    metadata:
+      labels:
+        app: grafana
+      annotations:
+        checksum/datasources: {{ .Files.Get "files/grafana/datasources.yml" | sha256sum | quote }}
+        checksum/dashboards: {{ .Files.Get "files/grafana/observability.json" | sha256sum | quote }}
+    spec:
+      # grafana 镜像以 uid 472 运行，fsGroup 让 PVC 对它可写
+      securityContext:
+        fsGroup: 472
+      containers:
+        - name: grafana
+          image: "{{ .Values.grafana.image.repository }}:{{ .Values.grafana.image.tag }}"
+          imagePullPolicy: {{ .Values.grafana.image.pullPolicy }}
+          env:
+            - name: GF_SECURITY_ADMIN_USER
+              value: {{ .Values.grafana.adminUser | quote }}
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              value: {{ .Values.grafana.adminPassword | quote }}
+            # 经 Gateway 暴露后的根地址（影响 OAuth 回跳/绝对链接；本栈无 OAuth，教学标注）
+            - name: GF_SERVER_ROOT_URL
+              value: {{ .Values.grafana.rootUrl | quote }}
+          ports:
+            - name: http
+              containerPort: 3000
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.grafana.resources | nindent 12 }}
+          volumeMounts:
+            - name: datasources
+              mountPath: /etc/grafana/provisioning/datasources
+              readOnly: true
+            - name: dashboards-provider
+              mountPath: /etc/grafana/provisioning/dashboards
+              readOnly: true
+            - name: dashboards
+              mountPath: /etc/grafana/provisioning/dashboards-json
+              readOnly: true
+            - name: data
+              mountPath: /var/lib/grafana
+      volumes:
+        - name: datasources
+          configMap:
+            name: grafana-datasources
+        - name: dashboards-provider
+          configMap:
+            name: grafana-dashboards-provider
+        - name: dashboards
+          configMap:
+            name: grafana-dashboards
+        - name: data
+          persistentVolumeClaim:
+            claimName: grafana-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "monitoring.labels" (dict "root" . "name" "grafana") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app: grafana
+  ports:
+    - name: http
+      port: 3000
+      targetPort: 3000
+{{- end }}

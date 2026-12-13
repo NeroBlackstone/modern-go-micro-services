@@ -1,0 +1,9 @@
+apiVersion: v2
+name: monitoring
+description: >
+  Day 20 · 可观测性栈（OTel Collector + Prometheus + Tempo + Loki + Grafana）
+  ——traces/metrics/logs 统一采集出口，与 charts/bookstore 同仓并列的第二个 Release，
+  见 docs/day20/
+type: application
+version: 0.20.0
+appVersion: "1.0.0"

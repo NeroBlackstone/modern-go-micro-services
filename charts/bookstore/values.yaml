@@ -29,6 +29,15 @@ gateway:
   className: cilium        # Cilium 安装时自动创建的 GatewayClass，换网关实现改这里
   port: 80
 
+# ---- Day 20: Grafana 经网关暴露（grafana.{{ domain }}）----
+# 跨命名空间 backendRef：monitoring 命名空间必须有对应 ReferenceGrant
+# （charts/monitoring 的 gatewayReferenceGrant），两处开关要同生共死
+grafanaRoute:
+  enabled: true
+  namespace: monitoring    # charts/monitoring 的 Release 命名空间
+  service: grafana
+  port: 3000
+
 # ============================================================
 # 业务服务（Day 16 起 kubectl apply 的主体）
 # ============================================================
@@ -55,6 +64,9 @@ book:
     GIN_MODE: "debug"
     SERVICE_AUTH_SERVICE_NAME: "book-service"
     LOG_LEVEL: "info"
+    # Day 20: traces+metrics 统一走 OTel Collector（monitoring 命名空间）
+    # 短名 otelcol.monitoring 依赖 svc.cluster.local 搜索域，跨 ns 可解析
+    OTLP_ENDPOINT: "otelcol.monitoring:4318"
   secret:                  # 键名 = 环境变量名（模板自动生成 env → Secret）
     # SERVICE_AUTH_SECRET 必须与 order 的同名值一致，否则 Day 13 的服务间 JWT 对不上
     DATABASE_PASSWORD: "bookstore123"
@@ -93,6 +105,7 @@ order:
     GIN_MODE: "debug"
     LOG_LEVEL: "info"
     SERVICE_AUTH_SERVICE_NAME: "order-service"
+    OTLP_ENDPOINT: "otelcol.monitoring:4318"   # Day 20: traces+metrics 统一出口
   secret:
     # SERVICE_AUTH_SECRET 与 book 一致（Day 13 服务间认证）；
     # JWT_SECRET 与测试文档本地签发 token 的密钥一致（k8s-load.sh）
@@ -130,6 +143,7 @@ admin:
     DATABASE_SSLMODE: "disable"
     GIN_MODE: "debug"
     LOG_LEVEL: "info"
+    OTLP_ENDPOINT: "otelcol.monitoring:4318"   # Day 20: traces+metrics 统一出口
   secret:
     # JWT_SECRET 必须与 order 一致：同一把 HMAC 密钥，一个 token 打两个 API
     DATABASE_PASSWORD: "bookstore123"

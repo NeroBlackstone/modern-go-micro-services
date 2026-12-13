@@ -1,0 +1,28 @@
+# Day 20: Grafana 走 Gateway 暴露（grafana.bookstore.local）
+# 跨命名空间 backendRef：HTTPRoute 在 bookstore（与 Gateway 同 ns，Day 17 约定），
+# grafana Service 在 monitoring——必须由 monitoring 侧的 ReferenceGrant 放行
+# （charts/monitoring/templates/gateway/referencegrant.yaml，Grant 建在被引用资源的 ns）。
+# 后端 Pod 不受 bookstore 的 default-deny 管（它在 monitoring 命名空间，无网络策略）。
+{{- if and .Values.gateway.enabled .Values.grafanaRoute.enabled }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: grafana-route
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "grafana") | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.gateway.name }}
+  hostnames:
+    - grafana.{{ .Values.domain }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: {{ .Values.grafanaRoute.service }}
+          namespace: {{ .Values.grafanaRoute.namespace }}
+          port: {{ .Values.grafanaRoute.port }}
+{{- end }}

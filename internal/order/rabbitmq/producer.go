@@ -3,22 +3,22 @@ package rabbitmq
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 
 	amqp "github.com/rabbitmq/amqp091-go"
-	"go.uber.org/zap"
 )
 
 const (
-	OrderExchange  = "order.events"
+	OrderExchange   = "order.events"
 	OrderCreatedKey = "order.created"
 )
 
 type Producer struct {
 	ch     *amqp.Channel
-	logger *zap.Logger
+	logger *slog.Logger
 }
 
-func NewProducer(conn *amqp.Connection, logger *zap.Logger) (*Producer, error) {
+func NewProducer(conn *amqp.Connection, logger *slog.Logger) (*Producer, error) {
 	ch, err := conn.Channel()
 	if err != nil {
 		return nil, fmt.Errorf("open channel: %w", err)
@@ -38,7 +38,7 @@ func NewProducer(conn *amqp.Connection, logger *zap.Logger) (*Producer, error) {
 		return nil, fmt.Errorf("declare exchange: %w", err)
 	}
 
-	logger.Info("rabbitmq producer initialized", zap.String("exchange", OrderExchange))
+	logger.Info("rabbitmq producer initialized", "exchange", OrderExchange)
 
 	return &Producer{ch: ch, logger: logger}, nil
 }
@@ -65,8 +65,8 @@ func (p *Producer) PublishOrderCreated(event any) error {
 	}
 
 	p.logger.Info("order event published",
-		zap.String("routing_key", OrderCreatedKey),
-		zap.Int("body_size", len(body)),
+		"routing_key", OrderCreatedKey,
+		"body_size", len(body),
 	)
 
 	return nil

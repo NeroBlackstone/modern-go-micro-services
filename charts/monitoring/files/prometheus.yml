@@ -1,0 +1,18 @@
+# Day 20 · K8s 版 Prometheus —— 纯 TSDB + 查询后端
+# 抓取职责已全部上收 OTel Collector（含 cilium/hubble/tempo/自身），
+# Prometheus 只收两路写入：
+#   1. Collector 的 prometheusremotewrite（业务指标 + 代抓指标）
+#   2. Tempo metrics_generator 的 span metrics / service graphs 回写
+# （服务直抓 job 已删除：OTLP 推送后再抓 = 同名指标双份，rate() 会翻倍）
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alert-rules.yml
+
+scrape_configs:
+  # 只剩自己（up 指标的意义仅限于此；业务目标的存活由 Collector 管道健康度反映）
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']

@@ -2,11 +2,11 @@ package vaultclient
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"strconv"
 
 	vault "github.com/hashicorp/vault/api"
-	"go.uber.org/zap"
 )
 
 // NewClientFromEnv 从环境变量创建 Vault 客户端
@@ -53,13 +53,13 @@ func GetKVSecret(client *vault.Client, path string) (map[string]string, error) {
 }
 
 // OverlayDatabaseConfig 从 Vault 覆盖数据库配置
-func OverlayDatabaseConfig(client *vault.Client, kvPath string, host *string, port *int, user *string, password *string, dbname *string, logger *zap.Logger) {
+func OverlayDatabaseConfig(client *vault.Client, kvPath string, host *string, port *int, user *string, password *string, dbname *string, logger *slog.Logger) {
 	if client == nil {
 		return
 	}
 	secrets, err := GetKVSecret(client, kvPath)
 	if err != nil {
-		logger.Warn("vault read failed, using local config", zap.String("path", kvPath), zap.Error(err))
+		logger.Warn("vault read failed, using local config", "path", kvPath, "error", err)
 		return
 	}
 	if v := secrets["host"]; v != "" {
@@ -79,7 +79,7 @@ func OverlayDatabaseConfig(client *vault.Client, kvPath string, host *string, po
 	if v := secrets["dbname"]; v != "" {
 		*dbname = v
 	}
-	logger.Info("database overlaid from vault", zap.String("path", kvPath))
+	logger.Info("database overlaid from vault", "path", kvPath)
 }
 
 // OverlayString 从 Vault 密钥中覆盖单个字符串字段

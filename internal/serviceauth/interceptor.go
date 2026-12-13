@@ -2,9 +2,9 @@ package serviceauth
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 
-	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -24,7 +24,7 @@ const (
 
 // UnaryClientInterceptor 返回 gRPC 客户端一元拦截器
 // 自动签发服务间 JWT 并放入 gRPC metadata
-func UnaryClientInterceptor(cfg *Config, logger *zap.Logger) grpc.UnaryClientInterceptor {
+func UnaryClientInterceptor(cfg *Config, logger *slog.Logger) grpc.UnaryClientInterceptor {
 	return func(
 		ctx context.Context,
 		method string,
@@ -46,8 +46,8 @@ func UnaryClientInterceptor(cfg *Config, logger *zap.Logger) grpc.UnaryClientInt
 		token, err := GenerateToken(cfg, callerUser, callerEmail)
 		if err != nil {
 			logger.Error("failed to generate service token",
-				zap.String("method", method),
-				zap.Error(err),
+				"method", method,
+				"error", err,
 			)
 			return status.Error(codes.Internal, "failed to generate service token")
 		}
@@ -63,9 +63,9 @@ func UnaryClientInterceptor(cfg *Config, logger *zap.Logger) grpc.UnaryClientInt
 		ctx = metadata.NewOutgoingContext(ctx, newMD)
 
 		logger.Debug("service auth token attached",
-			zap.String("method", method),
-			zap.String("caller", cfg.ServiceName),
-			zap.String("target", cfg.TargetService),
+			"method", method,
+			"caller", cfg.ServiceName,
+			"target", cfg.TargetService,
 		)
 
 		return invoker(ctx, method, req, reply, cc, opts...)
@@ -74,7 +74,7 @@ func UnaryClientInterceptor(cfg *Config, logger *zap.Logger) grpc.UnaryClientInt
 
 // UnaryServerInterceptor 返回 gRPC 服务端一元拦截器
 // 从 gRPC metadata 提取并验证服务间 JWT
-func UnaryServerInterceptor(cfg *Config, logger *zap.Logger) grpc.UnaryServerInterceptor {
+func UnaryServerInterceptor(cfg *Config, logger *slog.Logger) grpc.UnaryServerInterceptor {
 	return func(
 		ctx context.Context,
 		req any,
@@ -102,8 +102,8 @@ func UnaryServerInterceptor(cfg *Config, logger *zap.Logger) grpc.UnaryServerInt
 		claims, err := ValidateToken(cfg, parts[1])
 		if err != nil {
 			logger.Warn("service auth failed",
-				zap.String("method", info.FullMethod),
-				zap.Error(err),
+				"method", info.FullMethod,
+				"error", err,
 			)
 			return nil, status.Error(codes.Unauthenticated, "invalid service token")
 		}
@@ -118,9 +118,9 @@ func UnaryServerInterceptor(cfg *Config, logger *zap.Logger) grpc.UnaryServerInt
 		}
 
 		logger.Debug("service auth passed",
-			zap.String("method", info.FullMethod),
-			zap.String("caller", claims.Sub),
-			zap.String("caller_user", claims.CallerUser),
+			"method", info.FullMethod,
+			"caller", claims.Sub,
+			"caller_user", claims.CallerUser,
 		)
 
 		return handler(ctx, req)

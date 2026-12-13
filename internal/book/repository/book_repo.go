@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"modern-micro-services/internal/book/model"
 
 	"github.com/redis/go-redis/v9"
-	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
@@ -97,10 +97,10 @@ const (
 type CachedBookRepository struct {
 	*bookRepository
 	redis  *redis.Client
-	logger *zap.Logger
+	logger *slog.Logger
 }
 
-func NewCachedBookRepository(db *gorm.DB, redisClient *redis.Client, logger *zap.Logger) BookRepository {
+func NewCachedBookRepository(db *gorm.DB, redisClient *redis.Client, logger *slog.Logger) BookRepository {
 	return &CachedBookRepository{
 		bookRepository: &bookRepository{db: db},
 		redis:          redisClient,
@@ -123,7 +123,7 @@ func (r *CachedBookRepository) getFromCache(id uint) (*model.Book, error) {
 		return nil, err
 	}
 
-	r.logger.Debug("cache hit", zap.Uint("book_id", id))
+	r.logger.Debug("cache hit", "book_id", id)
 	return &book, nil
 }
 

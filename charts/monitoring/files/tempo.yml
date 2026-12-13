@@ -1,0 +1,39 @@
+# Day 20 · K8s 版 Tempo 配置
+# 与 compose 版（configs/tempo.yml）仅两处差异：
+#   · remote_write 指向同命名空间的 prometheus:9090
+#   · external_labels.cluster 标记环境
+# 入口不变：OTLP :4318（但现在打它的是 Collector，不再直连服务）
+server:
+  http_listen_port: 3200
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        http:
+          endpoint: "0.0.0.0:4318"
+
+storage:
+  trace:
+    backend: local
+    local:
+      path: /var/tempo/traces
+
+metrics_generator:
+  registry:
+    external_labels:
+      source: tempo
+      cluster: k3d-bookstore
+  storage:
+    path: /var/tempo/generator/wal
+    remote_write:
+      - url: http://prometheus:9090/api/v1/write
+  processor:
+    service_graphs:
+      dimensions:
+        - http.method
+        - http.target
+    span_metrics:
+      dimensions:
+        - http.method
+        - http.target

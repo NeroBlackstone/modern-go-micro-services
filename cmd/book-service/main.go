@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -14,17 +15,15 @@ import (
 	"modern-micro-services/internal/book/config"
 	"modern-micro-services/internal/book/handler"
 	"modern-micro-services/internal/book/model"
+	redispkg "modern-micro-services/internal/book/redis"
 	"modern-micro-services/internal/book/repository"
 	"modern-micro-services/internal/book/server"
 	"modern-micro-services/internal/book/service"
-	redispkg "modern-micro-services/internal/book/redis"
 	"modern-micro-services/internal/metrics"
 	"modern-micro-services/internal/serviceauth"
 	"modern-micro-services/internal/tracing"
 	"modern-micro-services/internal/vaultclient"
 
-	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"go.uber.org/zap"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
@@ -35,13 +34,13 @@ func main() {
 		log.Fatalf("load config: %v", err)
 	}
 
-	var logger *zap.Logger
+	var logger *slog.Logger
 	if cfg.Server.Mode == "debug" {
-		logger, _ = zap.NewDevelopment()
+		logger = slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	} else {
-		logger, _ = zap.NewProduction()
+		logger = slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	}
-	defer logger.Sync()
+	slog.SetDefault(logger)
 
 	// ========== Vault 密钥管理 ==========
 	vaultClient := vaultclient.NewClientFromEnv()
@@ -67,35 +66,40 @@ func main() {
 		logger.Info("vault not available, using local config")
 	}
 
-	// 初始化链路追踪（Tempo + OpenTelemetry）
-	_, tracingShutdown := tracing.InitTracing("book-service", cfg.Tracing.Endpoint)
+	// 初始化链路追踪（OTLP → Collector → Tempo + OpenTelemetry）
+	_, tracingShutdown := tracing.InitTracing("book-service", cfg.OTLP.Endpoint)
 	defer tracingShutdown(context.Background())
 
-	// 初始化 OTel Metrics（Prometheus exporter）
-	metricsShutdown, err := tracing.InitMeterProvider("book-service", cfg.Server.Mode)
+	// 初始化 OTel Metrics（OTLP 推送 → Collector → Prometheus）
+	metricsShutdown, err := tracing.InitMeterProvider("book-service", cfg.Server.Mode, cfg.OTLP.Endpoint)
 	if err != nil {
-		logger.Fatal("failed to init meter provider", zap.Error(err))
+		logger.Error("failed to init meter provider", "error", err)
+		os.Exit(1)
 	}
 	defer metricsShutdown(context.Background())
 
 	// 初始化 metric instruments
 	if err := metrics.InitMetrics(); err != nil {
-		logger.Fatal("failed to init metrics", zap.Error(err))
+		logger.Error("failed to init metrics", "error", err)
+		os.Exit(1)
 	}
 
 	db, err := gorm.Open(postgres.Open(cfg.Database.DSN()), &gorm.Config{})
 	if err != nil {
-		logger.Fatal("failed to connect database", zap.Error(err))
+		logger.Error("failed to connect database", "error", err)
+		os.Exit(1)
 	}
 
 	if err := db.AutoMigrate(&model.Book{}); err != nil {
-		logger.Fatal("failed to migrate database", zap.Error(err))
+		logger.Error("failed to migrate database", "error", err)
+		os.Exit(1)
 	}
 	logger.Info("database migration completed")
 
 	redisClient, err := redispkg.NewClient(&cfg.Redis, logger)
 	if err != nil {
-		logger.Fatal("failed to connect to redis", zap.Error(err))
+		logger.Error("failed to connect to redis", "error", err)
+		os.Exit(1)
 	}
 	defer redisClient.Close()
 
@@ -111,26 +115,29 @@ func main() {
 
 	grpcServer, err := server.NewGRPCServer(grpcHandler, cfg.Server.GRPCPort, logger, serviceAuthCfg)
 	if err != nil {
-		logger.Fatal("failed to create gRPC server", zap.Error(err))
+		logger.Error("failed to create gRPC server", "error", err)
+		os.Exit(1)
 	}
 
 	go func() {
 		if err := grpcServer.Start(); err != nil {
-			logger.Fatal("gRPC server error", zap.Error(err))
+			logger.Error("gRPC server error", "error", err)
+			os.Exit(1)
 		}
 	}()
 
-	// 启动 HTTP 服务器用于 metrics 和健康检查
+	// 启动 HTTP 服务器用于健康检查
+	// Day 20: /metrics 端点已删——指标走 OTLP 推送（InitMeterProvider），
+	// promhttp default registry 里没有任何 OTel 指标，端点是空壳且无人抓取
 	go func() {
 		metricsMux := http.NewServeMux()
-		metricsMux.HandleFunc("/metrics", promhttp.Handler().ServeHTTP)
 		metricsMux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			json.NewEncoder(w).Encode(map[string]string{"status": "ok", "service": "book-service"})
 		})
 
 		metricsAddr := fmt.Sprintf(":%d", cfg.Server.MetricsPort)
-		logger.Info("book-service metrics server starting", zap.String("addr", metricsAddr))
+		logger.Info("book-service metrics server starting", "addr", metricsAddr)
 		metricsServer := &http.Server{
 			Addr:    metricsAddr,
 			Handler: metricsMux,
@@ -148,7 +155,8 @@ func main() {
 		}()
 
 		if err := metricsServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			logger.Fatal("metrics server error", zap.Error(err))
+			logger.Error("metrics server error", "error", err)
+			os.Exit(1)
 		}
 	}()
 

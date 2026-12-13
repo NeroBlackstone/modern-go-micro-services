@@ -2,12 +2,12 @@ package resilience
 
 import (
 	"context"
+	"log/slog"
 	"math"
 	"math/rand"
 	"slices"
 	"time"
 
-	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -28,11 +28,11 @@ type RetryConfig struct {
 	// RetryableStatuses 可重试的 gRPC 状态码
 	RetryableStatuses []codes.Code
 	// Logger 日志记录器
-	Logger *zap.Logger
+	Logger *slog.Logger
 }
 
 // DefaultRetryConfig 返回默认重试配置
-func DefaultRetryConfig(logger *zap.Logger) RetryConfig {
+func DefaultRetryConfig(logger *slog.Logger) RetryConfig {
 	return RetryConfig{
 		MaxRetries:        3,
 		InitialBackoff:    100 * time.Millisecond,
@@ -94,10 +94,10 @@ func RetryInterceptor(cfg RetryConfig) grpc.UnaryClientInterceptor {
 				backoff := cfg.calculateBackoff(attempt - 1)
 				if cfg.Logger != nil {
 					cfg.Logger.Debug("retrying gRPC call",
-						zap.String("method", method),
-						zap.Int("attempt", attempt),
-						zap.Duration("backoff", backoff),
-						zap.Error(lastErr),
+						"method", method,
+						"attempt", attempt,
+						"backoff", backoff,
+						"error", lastErr,
 					)
 				}
 

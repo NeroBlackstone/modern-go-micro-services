@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -11,16 +12,15 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
-	"go.uber.org/zap"
 )
 
 type AdminHandler struct {
 	orderRepo repository.OrderRepository
 	jwtCfg    *config.JWTConfig
-	logger    *zap.Logger
+	logger    *slog.Logger
 }
 
-func NewAdminHandler(orderRepo repository.OrderRepository, jwtCfg *config.JWTConfig, logger *zap.Logger) *AdminHandler {
+func NewAdminHandler(orderRepo repository.OrderRepository, jwtCfg *config.JWTConfig, logger *slog.Logger) *AdminHandler {
 	return &AdminHandler{
 		orderRepo: orderRepo,
 		jwtCfg:    jwtCfg,
@@ -125,10 +125,10 @@ func (h *AdminHandler) UpdateOrderStatus(c *gin.Context) {
 	}
 
 	h.logger.Info("order status updated by admin",
-		zap.Uint("order_id", uint(id)),
-		zap.String("from", string(order.Status)),
-		zap.String("to", string(req.Status)),
-		zap.String("admin", c.GetString("kratos_id")),
+		"order_id", uint(id),
+		"from", string(order.Status),
+		"to", string(req.Status),
+		"admin", c.GetString("kratos_id"),
 	)
 
 	c.JSON(http.StatusOK, gin.H{"code": 0, "message": "order status updated"})

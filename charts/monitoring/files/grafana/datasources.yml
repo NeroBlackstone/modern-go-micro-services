@@ -1,0 +1,47 @@
+# Day 20 · Grafana 数据源（K8s 版）
+# 与 compose 版的差异：加了 Loki，Tempo 的 tracesToLogs 指向 Loki（原来指向 Prometheus——
+# 那是 Day 8 的占位写法，链路→日志的联动在本日才真正成立）
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    uid: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    version: 1
+    editable: true
+
+  - name: Tempo
+    type: tempo
+    uid: tempo
+    access: proxy
+    url: http://tempo:3200
+    version: 1
+    editable: true
+    jsonData:
+      nodeGraph:
+        enabled: true
+      # Trace → Logs 联动：点 span 跳到 Loki 里对应的日志
+      # 标签名对齐 Loki 3 OTLP 默认索引标签（k8s.* 来自 container operator，
+      # service_name 来自 OTLP resource）
+      tracesToLogsV2:
+        datasourceUid: loki
+        filterByTraceID: true
+        filterBySpanID: true
+        tags:
+          - key: service.name
+            value: service_name
+          - key: k8s.pod.name
+            value: k8s_pod_name
+          - key: k8s.namespace.name
+            value: k8s_namespace_name
+
+  - name: Loki
+    type: loki
+    uid: loki
+    access: proxy
+    url: http://loki:3100
+    version: 1
+    editable: true

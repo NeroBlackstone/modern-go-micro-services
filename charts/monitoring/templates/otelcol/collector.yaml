@@ -1,0 +1,108 @@
+# OTel Collector：ConfigMap + DaemonSet + Service（Day 20）
+# 为什么是 DaemonSet：filelog 读的 /var/log/pods 是节点本地目录，
+# 每个节点必须有一份采集器（Deployment 模式会漏掉其他节点的日志）。
+# OTLP Service 指向 DaemonSet Pod——单节点 k3d 下等效于网关；
+# 多节点高可用要拆 Agent(DaemonSet)+Gateway(Deployment) 两层，留作后续升级点。
+---
+# ConfigMap：采集配置（配置变更 → checksum 注解变化 → 滚动更新）
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otelcol-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "monitoring.labels" (dict "root" . "name" "opentelemetry-collector") | nindent 4 }}
+data:
+  config.yml: |
+{{ .Files.Get "files/otel-collector.yml" | indent 4 }}
+---
+# DaemonSet
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: opentelemetry-collector
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: opentelemetry-collector
+    {{- include "monitoring.labels" (dict "root" . "name" "opentelemetry-collector") | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app: opentelemetry-collector
+  template:
+    metadata:
+      labels:
+        app: opentelemetry-collector
+      annotations:
+        checksum/config: {{ .Files.Get "files/otel-collector.yml" | sha256sum | quote }}
+    spec:
+      serviceAccountName: opentelemetry-collector
+      # /var/log/pods 在多数节点上 root 可读
+      securityContext:
+        runAsUser: 0
+      containers:
+        - name: otelcol
+          image: "{{ .Values.otelcol.image.repository }}:{{ .Values.otelcol.image.tag }}"
+          imagePullPolicy: {{ .Values.otelcol.image.pullPolicy }}
+          args: ["--config=/conf/config.yml"]
+          env:
+            # k8sattributes filter.node_from_env_var：只 watch 本节点 Pod
+            - name: KUBE_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          ports:
+            - name: otlp-http
+              containerPort: 4318
+            - name: otlp-grpc
+              containerPort: 4317
+            - name: metrics
+              containerPort: 8888
+          readinessProbe:
+            tcpSocket:
+              port: 4318
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.otelcol.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /conf
+              readOnly: true
+            - name: storage            # filelog 断点续传（每节点独立）
+              mountPath: /var/lib/otelcol/storage
+            - name: varlogpods         # 节点容器日志（只读）
+              mountPath: /var/log/pods
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: otelcol-config
+        - name: storage
+          hostPath:
+            path: /var/lib/otelcol/otelcol-storage
+            type: DirectoryOrCreate
+        - name: varlogpods
+          hostPath:
+            path: /var/log/pods
+            type: Directory
+---
+# Service：服务侧 OTLP_ENDPOINT = otelcol.<ns>:4318（bookstore values 注入）
+apiVersion: v1
+kind: Service
+metadata:
+  name: otelcol
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "monitoring.labels" (dict "root" . "name" "opentelemetry-collector") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app: opentelemetry-collector
+  ports:
+    - name: otlp-http
+      port: 4318
+      targetPort: 4318
+    - name: otlp-grpc
+      port: 4317
+      targetPort: 4317

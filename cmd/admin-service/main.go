@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"log/slog"
 	"os"
 
 	"modern-micro-services/internal/admin/handler"
@@ -16,8 +17,6 @@ import (
 	"modern-micro-services/internal/vaultclient"
 
 	"github.com/gin-gonic/gin"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"go.uber.org/zap"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
@@ -28,13 +27,13 @@ func main() {
 		log.Fatalf("load config: %v", err)
 	}
 
-	var logger *zap.Logger
+	var logger *slog.Logger
 	if cfg.Server.Mode == "debug" {
-		logger, _ = zap.NewDevelopment()
+		logger = slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	} else {
-		logger, _ = zap.NewProduction()
+		logger = slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	}
-	defer logger.Sync()
+	slog.SetDefault(logger)
 
 	// ========== Vault 密钥管理 ==========
 	vaultClient := vaultclient.NewClientFromEnv()
@@ -60,25 +59,28 @@ func main() {
 		logger.Info("vault not available, using local config")
 	}
 
-	// 初始化链路追踪
-	_, tracingShutdown := tracing.InitTracing("admin-service", cfg.Tracing.Endpoint)
+	// 初始化链路追踪（OTLP → Collector → Tempo + OpenTelemetry）
+	_, tracingShutdown := tracing.InitTracing("admin-service", cfg.OTLP.Endpoint)
 	defer tracingShutdown(context.Background())
 
-	// 初始化 OTel Metrics
-	metricsShutdown, err := tracing.InitMeterProvider("admin-service", cfg.Server.Mode)
+	// 初始化 OTel Metrics（OTLP 推送 → Collector → Prometheus）
+	metricsShutdown, err := tracing.InitMeterProvider("admin-service", cfg.Server.Mode, cfg.OTLP.Endpoint)
 	if err != nil {
-		logger.Fatal("failed to init meter provider", zap.Error(err))
+		logger.Error("failed to init meter provider", "error", err)
+		os.Exit(1)
 	}
 	defer metricsShutdown(context.Background())
 
 	if err := metrics.InitMetrics(); err != nil {
-		logger.Fatal("failed to init metrics", zap.Error(err))
+		logger.Error("failed to init metrics", "error", err)
+		os.Exit(1)
 	}
 
 	// 连接数据库（与 order-service 共享 order_db）
 	db, err := gorm.Open(postgres.Open(cfg.Database.DSN()), &gorm.Config{})
 	if err != nil {
-		logger.Fatal("failed to connect database", zap.Error(err))
+		logger.Error("failed to connect database", "error", err)
+		os.Exit(1)
 	}
 
 	if err := db.AutoMigrate(
@@ -86,7 +88,8 @@ func main() {
 		&model.OrderItem{},
 		&model.Review{},
 	); err != nil {
-		logger.Fatal("failed to migrate database", zap.Error(err))
+		logger.Error("failed to migrate database", "error", err)
+		os.Exit(1)
 	}
 	logger.Info("database migration completed")
 
@@ -106,8 +109,8 @@ func main() {
 		c.JSON(200, gin.H{"status": "ok", "service": "admin-service"})
 	})
 
-	// Prometheus 指标端点
-	r.GET("/metrics", gin.WrapH(promhttp.Handler()))
+	// Day 20: /metrics 端点已删——指标走 OTLP 推送（InitMeterProvider），
+	// promhttp default registry 里没有任何 OTel 指标，端点是空壳且无人抓取
 
 	// 管理 API
 	v1 := r.Group("/api/v1/admin")
@@ -121,9 +124,10 @@ func main() {
 
 	// 启动 HTTP server
 	addr := fmt.Sprintf(":%d", cfg.Server.Port)
-	logger.Info("admin-service HTTP server starting", zap.String("addr", addr))
+	logger.Info("admin-service HTTP server starting", "addr", addr)
 
 	if err := r.Run(addr); err != nil {
-		logger.Fatal("failed to start server", zap.Error(err))
+		logger.Error("failed to start server", "error", err)
+		os.Exit(1)
 	}
 }

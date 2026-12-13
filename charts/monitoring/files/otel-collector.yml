@@ -1,0 +1,217 @@
+# ============================================================
+# Day 20 · OTel Collector（K8s 版）—— traces / metrics / logs 的统一采集入口
+# ------------------------------------------------------------
+# 与 compose 版（configs/otel-collector-compose.yml）的差异：
+#   · 多 logs 管道：filelog 读节点日志 → Loki（compose 没有 Loki）
+#   · 多 k8sattributes：给遥测补 pod 元数据（关联 / Loki 标签 / Tempo 富化）
+#   · 代抓 cilium:9962（含 Hubble 指标，Day 17 留的接入点）
+#
+# 服务侧零改造接线：cfg.OTLP.Endpoint = "otelcol.monitoring:4318"（values 注入）
+# ============================================================
+
+extensions:
+  # filelog 的断点续传：Collector 重启后从上次位置继续，不重放/不丢失
+  file_storage:
+    directory: /var/lib/otelcol/storage
+
+receivers:
+  # ---- 服务的 OTLP 推送（traces + metrics 同端口，路径区分 /v1/traces /v1/metrics）----
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+      grpc:
+        endpoint: 0.0.0.0:4317   # 备用（当前服务只用 HTTP）
+
+  # ---- 节点容器日志（DaemonSet 挂 /var/log/pods）----
+  filelog:
+    include:
+      # 三级目录别写少：/var/log/pods/<ns_pod_uid>/<container>/<n>.log
+      # 少一层（*_*_*/*.log）会一个文件都匹配不上（fileconsumer_open_files=0 实测）
+      - /var/log/pods/*_*_*/*/*.log
+    exclude:
+      # 不采自己的日志（否则回环：自己采自己 → 越采越多）
+      - /var/log/pods/monitoring_opentelemetry-collector*/*/*.log
+    start_at: end                 # 只采启动后的新日志（教学环境不需要回放历史）
+    include_file_path: true       # container operator 靠它从路径提取 k8s 元数据
+    include_file_name: false
+    storage: file_storage
+    operators:
+      # 解析 CRI/containerd/Docker 三种日志行格式，并把
+      # namespace/pod/uid/container 写进 Entry.resource（= OTLP resource attributes）
+      - type: container
+        id: container-parser
+      # slog 生产日志（JSONHandler）是 JSON：字段摊到 attributes 便于结构化查询，
+      # body 保持原 JSON 行（Loki 里可 | json 展开）；level → severity
+      # 注意操作符类型是 json_parser（不是 json——本版 collector 会直接拒配）
+      - type: json_parser
+        id: json-logs
+        # 只解析以 { 开头的行（slog JSONHandler 的 JSON）。
+        # 没有这个守卫，grafana/loki 的 logger=.../level=... 文本行会进 json 解析，
+        # 报 invalid character 'l' 并把整批日志带崩（实测踩过）
+        if: 'body matches "^\\{"'
+        parse_from: body
+        parse_to: attributes
+        on_error: send            # 形似 JSON 但解析失败的行原样放行
+        severity:
+          parse_from: attributes.level
+          # 值必须是 stanza 的合法级别（trace/debug/info/warn/error/fatal/panic…），
+          # 没有 "warning"——那是 Loki UI 的叫法，这里只能写 warn。
+          # stanza 映射区分大小写：slog 输出大写（INFO/WARN），需两套键都覆盖
+          mapping:
+            debug: debug
+            DEBUG: debug
+            info: info
+            INFO: info
+            warn: warn
+            WARN: warn
+            error: error
+            ERROR: error
+            dpanic: error
+            panic: panic
+            fatal: fatal
+
+  # ---- 非 OTLP 来源的指标（Prometheus 格式），全部由 Collector 代抓 ----
+  prometheus:
+    config:
+      scrape_configs:
+        # Collector 自身 pipeline 健康度（8888）
+        - job_name: otelcol
+          kubernetes_sd_configs:
+            - role: pod
+              namespaces:
+                names: [monitoring]
+          relabel_configs:
+            - source_labels: [__meta_kubernetes_pod_label_app]
+              action: keep
+              regex: opentelemetry-collector
+            - source_labels: [__meta_kubernetes_pod_ip]
+              action: replace
+              target_label: __address__
+              replacement: '$1:8888'
+            - source_labels: [__meta_kubernetes_pod_name]
+              action: replace
+              target_label: instance
+        # Cilium agent（cilium_agent_*，hostNetwork → pod IP 即节点 IP）
+        - job_name: cilium
+          kubernetes_sd_configs:
+            - role: pod
+              namespaces:
+                names: [kube-system]
+          relabel_configs:
+            - source_labels: [__meta_kubernetes_pod_label_k8s_app]
+              action: keep
+              regex: cilium
+            - source_labels: [__meta_kubernetes_pod_ip]
+              action: replace
+              target_label: __address__
+              replacement: '$1:9962'
+        # Hubble 指标：Cilium 1.20 起是 agent 的独立监听口（cilium-config 的
+        # hubble-metrics-server=:9965），不在 9962 上——两个端口两个 job
+        - job_name: hubble
+          kubernetes_sd_configs:
+            - role: pod
+              namespaces:
+                names: [kube-system]
+          relabel_configs:
+            - source_labels: [__meta_kubernetes_pod_label_k8s_app]
+              action: keep
+              regex: cilium
+            - source_labels: [__meta_kubernetes_pod_ip]
+              action: replace
+              target_label: __address__
+              replacement: '$1:9965'
+        # Tempo 自身指标
+        - job_name: tempo
+          kubernetes_sd_configs:
+            - role: pod
+              namespaces:
+                names: [monitoring]
+          relabel_configs:
+            - source_labels: [__meta_kubernetes_pod_label_app]
+              action: keep
+              regex: tempo
+            - source_labels: [__meta_kubernetes_pod_ip]
+              action: replace
+              target_label: __address__
+              replacement: '$1:3200'
+
+processors:
+  memory_limiter:                 # 内存护栏：超限先丢数据保进程（必须放管道第一位）
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 25
+
+  # 给遥测补 K8s 元数据（本日最重要的 processor）：
+  #   · traces/metrics（来自服务的 OTLP）：按连接 IP 关联到 Pod
+  #   · logs（来自 filelog）：按 container operator 从路径提取的 pod 名关联
+  # 提取的 k8s.* 进 resource attributes → Loki 默认当索引标签、Prometheus 当指标标签
+  k8sattributes:
+    auth_type: serviceAccount
+    filter:
+      node_from_env_var: KUBE_NODE_NAME   # DaemonSet 只 watch 本节点的 Pod（省 API 压力）
+    extract:
+      metadata:
+        - k8s.namespace.name
+        - k8s.pod.name
+        - k8s.pod.uid
+        - k8s.deployment.name
+        - k8s.node.name
+        - k8s.pod.start_time
+      labels:
+        - tag_name: app           # Pod 标签 app=book-service 等 → resource attr `app`
+          key: app
+          from: pod
+    pod_association:              # 按顺序尝试，第一个能匹配上的生效
+      - sources:                  # ① logs：路径提取出的 pod 名 + 命名空间
+          - from: resource_attribute
+            name: k8s.pod.name
+          - from: resource_attribute
+            name: k8s.namespace.name
+      - sources:                  # ② OTLP：连接 IP = 发送方 Pod IP
+          - from: connection
+
+  batch:                         # 攒批再发：三后端都吃这一套
+    timeout: 5s
+
+exporters:
+  # 必须用 otlphttp（HTTP 协议）而不是 otlp（默认 gRPC）——
+  # Tempo 只在 4318 开了 OTLP/HTTP，gRPC 打过去就是 "http2 frame too large" 错配
+  otlphttp/tempo:
+    # otlphttp 的 endpoint 必须是完整 URL（带 scheme）——
+    # 写成 tempo:4318 会报 unsupported protocol scheme "tempo"
+    endpoint: http://tempo:4318   # 自动补 /v1/traces → http://tempo:4318/v1/traces
+    tls:
+      insecure: true
+  prometheusremotewrite:
+    endpoint: http://prometheus:9090/api/v1/write   # metrics → Prometheus（TSDB）
+  otlphttp/loki:
+    endpoint: http://loki:3100/otlp                 # logs → Loki 3 原生 OTLP 端点
+    tls:                                               # （loki exporter 已从 contrib 移除）
+      insecure: true
+
+service:
+  extensions: [file_storage]
+  telemetry:
+    metrics:
+      # Collector v0.123 起 address 字段被忽略/拒配，改用 readers 新语法；
+      # host 必须显式 0.0.0.0——默认只监听 localhost，集群内抓不到
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: '0.0.0.0'
+                port: 8888
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, k8sattributes, batch]
+      exporters: [otlphttp/tempo]
+    metrics:
+      receivers: [otlp, prometheus]
+      processors: [memory_limiter, k8sattributes, batch]
+      exporters: [prometheusremotewrite]
+    logs:
+      receivers: [filelog]
+      processors: [memory_limiter, k8sattributes, batch]
+      exporters: [otlphttp/loki]

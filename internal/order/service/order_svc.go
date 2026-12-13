@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"modern-micro-services/internal/order/client"
 	"modern-micro-services/internal/order/model"
 	"modern-micro-services/internal/order/rabbitmq"
 	"modern-micro-services/internal/order/repository"
 
-	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
@@ -22,10 +22,10 @@ type OrderService interface {
 }
 
 type orderService struct {
-	orderRepo repository.OrderRepository
+	orderRepo  repository.OrderRepository
 	bookClient *client.BookClient
 	producer   *rabbitmq.Producer
-	logger     *zap.Logger
+	logger     *slog.Logger
 	db         *gorm.DB
 }
 
@@ -33,7 +33,7 @@ func NewOrderService(
 	orderRepo repository.OrderRepository,
 	bookClient *client.BookClient,
 	producer *rabbitmq.Producer,
-	logger *zap.Logger,
+	logger *slog.Logger,
 	db *gorm.DB,
 ) OrderService {
 	return &orderService{
@@ -67,10 +67,10 @@ func (s *orderService) Create(ctx context.Context, userID uint, req *model.Creat
 	bookMap := make(map[uint]*bookInfo)
 	for _, book := range books {
 		bookMap[uint(book.Id)] = &bookInfo{
-			id:       uint(book.Id),
-			title:    book.Title,
-			price:    book.Price,
-			stock:    int(book.Stock),
+			id:    uint(book.Id),
+			title: book.Title,
+			price: book.Price,
+			stock: int(book.Stock),
 		}
 	}
 
@@ -109,14 +109,14 @@ func (s *orderService) Create(ctx context.Context, userID uint, req *model.Creat
 		return nil, fmt.Errorf("failed to create order: %w", err)
 	}
 
-	s.logger.Info("order created (pending)", zap.Uint("order_id", order.ID))
+	s.logger.Info("order created (pending)", "order_id", order.ID)
 
 	// ========== Saga Step 2: gRPC 扣减库存 ==========
 	for _, item := range req.Items {
 		if err := s.bookClient.DeductStock(ctx, item.BookID, item.Quantity); err != nil {
 			s.logger.Error("failed to deduct stock, compensating...",
-				zap.Uint("book_id", item.BookID),
-				zap.Error(err),
+				"book_id", item.BookID,
+				"error", err,
 			)
 
 			// ========== Saga Step 3 (失败): 补偿 —— 恢复已扣减的库存 + 取消订单 ==========
@@ -127,7 +127,7 @@ func (s *orderService) Create(ctx context.Context, userID uint, req *model.Creat
 
 	// ========== Saga Step 3 (成功): 更新订单状态为 paid ==========
 	if err := s.orderRepo.UpdateStatus(order.ID, model.OrderStatusPaid); err != nil {
-		s.logger.Error("failed to update order status to paid", zap.Uint("order_id", order.ID), zap.Error(err))
+		s.logger.Error("failed to update order status to paid", "order_id", order.ID, "error", err)
 		// 订单已扣库存但状态未更新，需要人工介入或重试
 		return nil, fmt.Errorf("failed to update order status: %w", err)
 	}
@@ -138,8 +138,8 @@ func (s *orderService) Create(ctx context.Context, userID uint, req *model.Creat
 	event := model.NewOrderCreatedEvent(order)
 	if err := s.producer.PublishOrderCreated(event); err != nil {
 		s.logger.Error("failed to publish order created event",
-			zap.Uint("order_id", order.ID),
-			zap.Error(err),
+			"order_id", order.ID,
+			"error", err,
 		)
 	}
 
@@ -152,9 +152,9 @@ func (s *orderService) compensate(ctx context.Context, order *model.Order, items
 	for _, item := range items {
 		if err := s.bookClient.RestoreStock(ctx, item.BookID, item.Quantity); err != nil {
 			s.logger.Error("CRITICAL: failed to restore stock during compensation",
-				zap.Uint("order_id", order.ID),
-				zap.Uint("book_id", item.BookID),
-				zap.Error(err),
+				"order_id", order.ID,
+				"book_id", item.BookID,
+				"error", err,
 			)
 			// 补偿失败需要记录，后续人工介入或重试队列
 		}
@@ -163,12 +163,12 @@ func (s *orderService) compensate(ctx context.Context, order *model.Order, items
 	// 取消订单
 	if err := s.orderRepo.UpdateStatus(order.ID, model.OrderStatusCancelled); err != nil {
 		s.logger.Error("CRITICAL: failed to cancel order during compensation",
-			zap.Uint("order_id", order.ID),
-			zap.Error(err),
+			"order_id", order.ID,
+			"error", err,
 		)
 	}
 
-	s.logger.Info("saga compensation completed", zap.Uint("order_id", order.ID))
+	s.logger.Info("saga compensation completed", "order_id", order.ID)
 }
 
 func (s *orderService) GetByID(id, userID uint) (*model.Order, error) {

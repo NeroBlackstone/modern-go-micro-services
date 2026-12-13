@@ -16,11 +16,13 @@ type Config struct {
 	Kratos      KratosConfig       `mapstructure:"kratos"`
 	ServiceAuth ServiceAuthConfig  `mapstructure:"service_auth"`
 	Vault       VaultConfig        `mapstructure:"vault"`
-	Tracing     TracingConfig      `mapstructure:"tracing"`
+	OTLP        OTLPConfig         `mapstructure:"otlp"`
 	Log         LogConfig          `mapstructure:"log"`
 }
 
-type TracingConfig struct {
+// OTLPConfig 是 traces 与 metrics 共用的 OTLP 出口（Day 20 起直连 Collector，
+// 由 Collector 统一分发到 Tempo / Prometheus；K8s 用环境变量 OTLP_ENDPOINT 覆盖）
+type OTLPConfig struct {
 	Endpoint string `mapstructure:"endpoint"`
 }
 
@@ -113,6 +115,7 @@ func Load(path string) (*Config, error) {
 	configenv.Str("SERVICE_AUTH_SERVICE_NAME", &cfg.ServiceAuth.ServiceName)
 	configenv.Str("LOG_LEVEL", &cfg.Log.Level)
 	configenv.Str("GIN_MODE", &cfg.Server.Mode)
+	configenv.Str("OTLP_ENDPOINT", &cfg.OTLP.Endpoint)
 
 	return &cfg, nil
 }

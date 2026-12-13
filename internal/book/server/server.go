@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"log/slog"
 	"net"
 
 	bookv1 "modern-micro-services/gen/bookstore/book/v1"
@@ -9,17 +10,16 @@ import (
 	"modern-micro-services/internal/serviceauth"
 	"modern-micro-services/internal/tracing"
 
-	"go.uber.org/zap"
 	"google.golang.org/grpc"
 )
 
 type GRPCServer struct {
 	grpcServer *grpc.Server
 	listener   net.Listener
-	logger     *zap.Logger
+	logger     *slog.Logger
 }
 
-func NewGRPCServer(grpcHandler *handler.GRPCHandler, port int, logger *zap.Logger, serviceAuthCfg *serviceauth.Config) (*GRPCServer, error) {
+func NewGRPCServer(grpcHandler *handler.GRPCHandler, port int, logger *slog.Logger, serviceAuthCfg *serviceauth.Config) (*GRPCServer, error) {
 	addr := fmt.Sprintf(":%d", port)
 	lis, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -42,7 +42,7 @@ func NewGRPCServer(grpcHandler *handler.GRPCHandler, port int, logger *zap.Logge
 }
 
 func (s *GRPCServer) Start() error {
-	s.logger.Info("book-service gRPC server starting", zap.String("addr", s.listener.Addr().String()))
+	s.logger.Info("book-service gRPC server starting", "addr", s.listener.Addr().String())
 	return s.grpcServer.Serve(s.listener)
 }
 

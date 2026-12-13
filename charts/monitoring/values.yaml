@@ -1,0 +1,78 @@
+# ============================================================
+# Day 20 · charts/monitoring/values.yaml —— 监控栈唯一的参数源
+# ------------------------------------------------------------
+# 与 charts/bookstore 的关系：
+#   · 独立 Release（helm upgrade --install monitoring -n monitoring），
+#     监控是集群级设施，不该随 helm uninstall bookstore 一起消失
+#   · 服务侧唯一耦合点：bookstore chart 的 grafanaRoute → 本栈 grafana Service
+#     （跨命名空间 backendRef，由本栈的 ReferenceGrant 放行）
+#
+# 数据流向（三信号统一入口 = OTel Collector）：
+#   服务 ──OTLP(traces+metrics)──▶ Collector ──▶ Tempo / Prometheus(remote write)
+#   容器日志 /var/log/pods ──filelog──▶ Collector ──▶ Loki（Loki 3 原生 OTLP 端点）
+# ============================================================
+
+# OTel Collector（DaemonSet：日志文件是节点本地的，必须每节点一份）
+otelcol:
+  image:
+    repository: otel/opentelemetry-collector-contrib
+    tag: latest
+    pullPolicy: IfNotPresent   # k3d 节点侧经镜像加速拉取（scripts/k3d-registries.yaml）
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits:   { cpu: 500m, memory: 256Mi }
+
+# Prometheus：纯 TSDB + 查询后端（抓取全部收进 Collector，自身只收 remote write）
+prometheus:
+  image:
+    repository: prom/prometheus
+    tag: latest
+    pullPolicy: IfNotPresent
+  storage: { size: 2Gi }
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits:   { cpu: "1", memory: 1Gi }
+
+# Tempo：链路存储；metrics_generator 把 span metrics 回写 Prometheus
+tempo:
+  image:
+    repository: grafana/tempo
+    tag: latest
+    pullPolicy: IfNotPresent
+  storage: { size: 2Gi }
+  resources:
+    requests: { cpu: 200m, memory: 384Mi }
+    limits:   { cpu: 500m, memory: 512Mi }
+
+# Loki：日志存储（单二进制 monolithic 模式，够教学用）
+loki:
+  image:
+    repository: grafana/loki
+    tag: latest
+    pullPolicy: IfNotPresent
+  storage: { size: 2Gi }
+  resources:
+    requests: { cpu: 150m, memory: 256Mi }
+    limits:   { cpu: 500m, memory: 512Mi }
+
+# Grafana：统一 UI（看板 / Explore / Trace↔Log 联动）
+grafana:
+  enabled: true
+  image:
+    repository: grafana/grafana
+    tag: latest
+    pullPolicy: IfNotPresent
+  storage: { size: 1Gi }
+  resources:                  # 实测 OOMKilled：新版 Grafana 启动即吃 ~300Mi，256Mi 会被杀
+    requests: { cpu: 100m, memory: 256Mi }
+    limits:   { cpu: 500m, memory: 512Mi }
+  adminUser: admin
+  adminPassword: admin          # 教学环境；生产走 Secret（Day 14 Vault 线）
+  # Grafana 经 Gateway 暴露时的根地址（bookstore chart 的 grafana-route 用同名 hostname）
+  rootUrl: "http://grafana.bookstore.local"
+
+# Gateway 跨命名空间放行：允许 bookstore 命名空间的 HTTPRoute 引用本栈 Service
+# （ReferenceGrant 必须建在"被引用资源"所在的命名空间 = monitoring）
+gatewayReferenceGrant:
+  enabled: true
+  fromNamespace: bookstore      # HTTPRoute 所在命名空间（bookstore chart 的 grafana-route）

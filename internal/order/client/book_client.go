@@ -3,10 +3,10 @@ package client
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	bookv1 "modern-micro-services/gen/bookstore/book/v1"
 
-	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -15,10 +15,10 @@ import (
 type BookClient struct {
 	conn   *grpc.ClientConn
 	client bookv1.BookServiceClient
-	logger *zap.Logger
+	logger *slog.Logger
 }
 
-func NewBookClient(addr string, logger *zap.Logger, extraOpts ...grpc.DialOption) (*BookClient, error) {
+func NewBookClient(addr string, logger *slog.Logger, extraOpts ...grpc.DialOption) (*BookClient, error) {
 	opts := []grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 	}
@@ -37,7 +37,7 @@ func NewBookClient(addr string, logger *zap.Logger, extraOpts ...grpc.DialOption
 }
 
 // NewBookClientFromConn 使用已有的 gRPC 连接创建 BookClient
-func NewBookClientFromConn(conn *grpc.ClientConn, logger *zap.Logger) *BookClient {
+func NewBookClientFromConn(conn *grpc.ClientConn, logger *slog.Logger) *BookClient {
 	return &BookClient{
 		conn:   conn,
 		client: bookv1.NewBookServiceClient(conn),
