@@ -13,7 +13,13 @@
 # Day 21（方案 A）：HTTPRoute backendRef 改指 oathkeeper:4456 后，
 # 网关不再直连 order/admin——原来的 allow-gateway-to-order/admin 两条 CNP
 # 随之删除（白名单跟着流量矩阵走，Day 18 原则）。网关 → 后端的第二跳
-# （oathkeeper → order/admin）是普通 Pod 身份，走 allow-mesh.yaml。
+# （oathkeeper → order/admin）是普通 Pod 身份，Day 22 起由
+# l7-authorization.yaml 的 L7 规则接管。
+#
+# Day 22：内嵌 rules.http——"L7 挂哪一跳"的第一段。路径集合 =
+# rules.json 六条规则的 match 并集；白名单外的请求在认证之前就被
+# Cilium 以 403 拒掉（而不是打到 oathkeeper 吃 404）。
+# 预检 OPTIONS 在网关 CORS filter 短路（Day 17），不会打到这里。
 {{- if .Values.networkPolicies.enabled }}
 ---
 apiVersion: cilium.io/v2
@@ -34,4 +40,27 @@ spec:
         - ports:
             - port: "4456" # Proxy 端口（/decisions 的 4455 只给调试直测，走 allow-debug）
               protocol: TCP
+          rules:
+            http:
+              # rules.json: order-health-check / admin-health-check (GET /health)
+              - method: "GET"
+                path: "/health$"
+              # rules.json: protected-order-routes (GET/POST/PUT/DELETE /api/v1/orders[...])
+              - method: "GET"
+                path: "/api/v1/orders.*"
+              - method: "POST"
+                path: "/api/v1/orders.*"
+              - method: "PUT"
+                path: "/api/v1/orders.*"
+              - method: "DELETE"
+                path: "/api/v1/orders.*"
+              # rules.json: public-review-routes (GET /api/v1/reviews/book/...)
+              #            protected-review-routes (POST /api/v1/reviews)
+              - method: "GET"
+                path: "/api/v1/reviews.*"
+              - method: "POST"
+                path: "/api/v1/reviews$"
+              # rules.json: admin-order-routes (PUT /api/v1/admin/orders/...)
+              - method: "PUT"
+                path: "/api/v1/admin/orders.*"
 {{- end }}

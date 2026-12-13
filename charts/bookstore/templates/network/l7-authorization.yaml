@@ -1,0 +1,127 @@
+# Day 22: L7 授权——CiliumNetworkPolicy 的 rules.http（方法/路径级判决）
+#
+# 为什么这几条要开在 L4 NP 之上（Day 18 决策 1 的延伸）：
+#   标准 NP 只能表达"谁→哪个端口"，表达不了"允许什么 HTTP 方法/路径"。
+#   Cilium 的 L7 规则内嵌在 toPorts 里，deny 不丢包而是回 HTTP 403
+#   （L3/L4 deny 是静默丢包，L7 deny 是应用层可读的拒绝——语义更好）。
+#
+# ⚠️ 叠加语义的坑（Cilium 官方 L7 文档原文）：
+#   "If a layer 4 rule is specified in the policy, and a similar layer 4 rule
+#    with layer 7 rules is also specified, then the layer 7 portions of the
+#    latter rule will have no effect."
+#   即：同一 L4 元组只要还有任一 L4-only 放行（跨策略同样是叠加/OR 语义），
+#   L7 就形同虚设。所以本日把 oathkeeper→order/admin 的 L4-only NP
+#   （allow-mesh 的 allow-oathkeeper-to-apps）删除、order→book 的 9092
+#   从 NP 挪进本文件——白名单跟着流量矩阵走，L7 才是唯一判决者。
+#
+# 覆盖 Day 21 改道留下的引子问题（"L7 策略挂哪一跳？"）——答案是两段都挂：
+#   段1 网关→oathkeeper:4456   见 allow-gateway.yaml（原地内嵌 L7）
+#   段2 oathkeeper→order/admin  与 rules.json 逐规则镜像——即使 oathkeeper
+#                               被攻陷/配错 upstream，也只能打到白名单内的
+#                               方法+路径（纵深防御）
+# 观察手段：hubble observe 看 L7 verdict + 403 响应体（docs/day22/04）
+{{- if .Values.networkPolicies.enabled }}
+---
+# 段2a：oathkeeper → order:8080（反代 upstream）
+# 与 rules.json 镜像（health + orders 四方法 + reviews 读写）。
+# 取代原 allow-mesh.yaml 的 allow-oathkeeper-to-apps（L4-only 已删，
+# 否则叠加放行使本规则失效——见文件头"叠加语义的坑"）。
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: l7-oathkeeper-to-order
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "order-service") | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app: order-service
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            app: oathkeeper
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+          rules:
+            http:
+              - method: "GET"
+                path: "/health$"
+              - method: "GET"
+                path: "/api/v1/orders.*"
+              - method: "POST"
+                path: "/api/v1/orders.*"
+              - method: "PUT"
+                path: "/api/v1/orders.*"
+              - method: "DELETE"
+                path: "/api/v1/orders.*"
+              - method: "GET"
+                path: "/api/v1/reviews.*"
+              - method: "POST"
+                path: "/api/v1/reviews$"
+---
+# 段2b：oathkeeper → admin:8084（反代 upstream）
+# rules.json 只给 admin 转发 PUT /api/v1/admin/orders/... 和 GET /health。
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: l7-oathkeeper-to-admin
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "admin-service") | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app: admin-service
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            app: oathkeeper
+      toPorts:
+        - ports:
+            - port: "8084"
+              protocol: TCP
+          rules:
+            http:
+              - method: "GET"
+                path: "/health$"
+              - method: "PUT"
+                path: "/api/v1/admin/orders.*"
+---
+# 服务间 gRPC L7：order → book:9092（Day 13 服务间 JWT 的网络层搭档）
+# gRPC 方法映射为 HTTP POST /<pkg>.<Service>/<Method>（Cilium gRPC 文档），
+# plaintext h2c 可被 cilium-envoy 解析。白名单 = book_client.go 实际调用的
+# 四个方法（GetBook/GetBooks/DeductStock/RestoreStock，含 Saga 补偿）。
+# 取代原 allow-order-to-book 的 9092 端口（9093 健康检查留在标准 NP）。
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: l7-order-to-book-grpc
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "book-service") | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app: book-service
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            app: order-service
+      toPorts:
+        - ports:
+            - port: "9092"
+              protocol: TCP
+          rules:
+            http:
+              - method: "POST"
+                path: "/bookstore.book.v1.BookService/GetBook"
+              - method: "POST"
+                path: "/bookstore.book.v1.BookService/GetBooks"
+              - method: "POST"
+                path: "/bookstore.book.v1.BookService/DeductStock"
+              - method: "POST"
+                path: "/bookstore.book.v1.BookService/RestoreStock"
+{{- end }}

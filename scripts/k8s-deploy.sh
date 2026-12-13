@@ -39,6 +39,70 @@ adopt_helm_ownership() {
   return 0
 }
 
+# Day 22: ztunnel mTLS 密钥（bootstrap + CA 四件套）。
+# 官方文档 "Generating secrets for authentication" 的 openssl 脚本照抄；
+# 幂等：Secret 已存在直接跳过。密钥不进 git——生成到 mktemp 目录，
+# 建完 Secret 即删（集群里的 Secret 是唯一持久化副本，重建集群会重新生成）。
+ensure_ztunnel_secrets() {
+  kubectl get secret cilium-ztunnel-secrets -n kube-system >/dev/null 2>&1 && return 0
+  info "生成 ztunnel bootstrap/CA 密钥 → Secret cilium-ztunnel-secrets"
+  local tmp; tmp=$(mktemp -d)
+  (
+    set -eu
+    cd "$tmp"
+    # === Bootstrap（ztunnel ↔ Cilium xDS/证书服务的连接保护）===
+    openssl genrsa -out bootstrap-private.key 2048
+    cat > bootstrap.conf <<'EOF'
+[ req ]
+distinguished_name = req_distinguished_name
+x509_extensions = v3_ca
+prompt = no
+
+[ req_distinguished_name ]
+O = cluster.local
+
+[ v3_ca ]
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always,issuer
+basicConstraints = CA:FALSE
+keyUsage = digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth, clientAuth
+subjectAltName = @alt_names
+
+[alt_names]
+DNS.1 = localhost
+EOF
+    openssl req -x509 -new -nodes -key bootstrap-private.key -sha256 -days 3650 \
+      -out bootstrap-root.crt -config bootstrap.conf
+    # === CA（ztunnel 按需签发的临时工作负载证书的信任根）===
+    # 官方标注内置 CA 仅测试用途（encryption.ztunnel.ca.type=internal）——教学集群适用
+    openssl genrsa -out ca-private.key 2048
+    cat > ca.conf <<'EOF'
+[ req ]
+distinguished_name = req_distinguished_name
+x509_extensions = v3_ca
+prompt = no
+
+[ req_distinguished_name ]
+O = cluster.local
+
+[ v3_ca ]
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always,issuer
+basicConstraints = critical, CA:true
+keyUsage = critical, digitalSignature, cRLSign, keyCertSign
+EOF
+    openssl req -x509 -new -nodes -key ca-private.key -sha256 -days 3650 \
+      -out ca-root.crt -config ca.conf
+  )
+  kubectl --namespace kube-system create secret generic cilium-ztunnel-secrets \
+    --from-file=bootstrap-private.key="$tmp/bootstrap-private.key" \
+    --from-file=bootstrap-root.crt="$tmp/bootstrap-root.crt" \
+    --from-file=ca-private.key="$tmp/ca-private.key" \
+    --from-file=ca-root.crt="$tmp/ca-root.crt"
+  rm -rf "$tmp"
+}
+
 # 导入镜像到 k3d 集群。
 # 坑：Docker 29 + containerd 存储的 docker save 会输出残缺的 OCI index
 # （引用了没打进包的 manifest blob），k3d 默认导入与 ctr 直导都报
@@ -105,6 +169,9 @@ case $ACTION in
     NODE_IP=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "k3d-${CLUSTER_NAME}-server-0")
     [ -n "$NODE_IP" ] || error "无法获取 k3d 节点 IP"
     helm repo add --force-update cilium https://helm.cilium.io/ >/dev/null
+    # Day 22: ztunnel 透明 mTLS（Beta）——先备密钥再开开关（官方前置条件）。
+    # 只开开关不注册命名空间 = 零影响；注册是独立步骤（见 mtls-on/mtls-off）。
+    ensure_ztunnel_secrets
     helm upgrade --install cilium cilium/cilium \
       --version "$CILIUM_VERSION" \
       --namespace kube-system \
@@ -120,10 +187,12 @@ case $ACTION in
       --set hubble.ui.service.nodePort=30120 \
       --set 'hubble.metrics.enabled={dns,drop,tcp,http,port-distribution}' \
       --set prometheus.enabled=true \
+      --set encryption.enabled=true \
+      --set encryption.type=ztunnel \
       --wait --timeout 10m
     kubectl -n kube-system rollout status ds/cilium --timeout=120s
     kubectl wait --for=condition=Ready node --all --timeout=120s
-    info "Cilium 就绪（含 GatewayClass 'cilium'）"
+    info "Cilium 就绪（含 GatewayClass 'cilium' + ztunnel 开关）"
 
     info "=== Step 4: 构建并加载镜像 (book / order / admin / webhook) ==="
     docker build --target book-service -t bookstore-book-service:latest .
@@ -296,12 +365,45 @@ case $ACTION in
     NP_COUNT=$(kubectl get netpol -n bookstore --no-headers 2>/dev/null | wc -l)
     CNP_COUNT=$(kubectl get ciliumnetworkpolicy -n bookstore --no-headers 2>/dev/null | wc -l)
     info "标准 NetworkPolicy: ${NP_COUNT} 条, CiliumNetworkPolicy: ${CNP_COUNT} 条"
-    # Day 21：+8 条认证链 NP（原 11 → 19）；CNP 从 2 条并为 1 条——
-    # 网关唯一后端是 oathkeeper（allow-gateway-to-order/admin 随改道删除）
+    # Day 21：+8 条认证链 NP（原 11 → 19）；Day 22：oathkeeper→apps 的 L4-only NP
+    # 删除升级为 L7 CNP（19→18），CNP 1→4（gateway 内嵌 L7 + 段2a/2b + gRPC）
     [ "$NP_COUNT" -ge 15 ] || error "NetworkPolicy 数量不对（预期 ≥15，见 charts/bookstore/templates/network/）"
-    [ "$CNP_COUNT" -ge 1 ] || error "CiliumNetworkPolicy 缺失（gateway 放行必须用 CNP）"
-    # 反向语义冒烟：白名单外的 Pod 打 DB 应超时（不真打，靠策略数量 + 上面正向链路双确认）
-    info "NetworkPolicy 就绪（正向链路已通 = 白名单生效）"
+    [ "$CNP_COUNT" -ge 4 ] || error "CiliumNetworkPolicy 数量不对（预期 ≥4：gateway L7 + 段2 两条 + gRPC，Day 22）"
+    # 反向语义冒烟：白名单外的 Pod 打 order 应超时（实测法，Day 22 起真打）
+    RC=0
+    kubectl exec -n bookstore deploy/kratos -c kratos -- wget -T 4 -qO- \
+      http://order-service:8080/health >/dev/null 2>&1 || RC=$?
+    [ "$RC" -ne 0 ] || error "白名单外 kratos→order:8080 竟然通了（L3 矩阵失效）"
+    info "反向冒烟: kratos→order 被拒 ✓（L3 矩阵实测）"
+    info "NetworkPolicy 就绪（正向链路已通 + 反向实测被拒）"
+
+    info "=== 4b. L7 授权冒烟 (Day 22: CiliumNetworkPolicy rules.http) ==="
+    # 段1（网关→oathkeeper，Node→Pod）：白名单外路径在认证前被 Cilium 403
+    CODE=$(curl -s -o /dev/null -w '%{http_code}' -H "Host: order.bookstore.local" http://localhost/api/v1/nonexistent)
+    [ "$CODE" = "403" ] || error "段1 L7 拒绝失效：/api/v1/nonexistent 预期 403，实际 $CODE"
+    info "段1 网关→oathkeeper: 白名单外路径 → 403 ✓"
+    # 段2（oathkeeper→order，Pod↔Pod，ztunnel 注册后仍须生效）：直打白名单外路径
+    RC=0
+    kubectl exec -n bookstore deploy/oathkeeper -c oathkeeper -- wget -S -O /dev/null \
+      http://order-service:8080/api/v1/nonexistent 2>&1 | grep -q "403" || RC=$?
+    [ "$RC" -eq 0 ] || error "段2 L7 拒绝失效：oathkeeper→order 垃圾路径预期 403"
+    info "段2 oathkeeper→order: 白名单外路径 → 403 ✓"
+    # 正向已在段 1b/4 覆盖（401/200 = 请求确实穿过了两段 L7 白名单）
+    info "L7 授权就绪（方法/路径级判决，双向实测）"
+
+    info "=== 4c. ztunnel mTLS 状态 (Day 22) ==="
+    if kubectl get cm -n kube-system cilium-config -o yaml 2>/dev/null | grep -q 'enable-ztunnel: "true"'; then
+      kubectl -n kube-system rollout status ds/ztunnel-cilium --timeout=60s >/dev/null 2>&1 || \
+        error "ztunnel DaemonSet 未就绪"
+      info "ztunnel 已启用，DaemonSet 就绪 ✓"
+      if kubectl get ns bookstore -o jsonpath='{.metadata.labels.io\.cilium/mtls-enabled}' 2>/dev/null | grep -q true; then
+        info "bookstore 已注册 mTLS（enrolled↔enrolled 流量走 HBONE:15008 加密）"
+      else
+        warn "bookstore 未注册 mTLS（task k8s-deploy.sh mtls-on 可注册；未注册=零影响）"
+      fi
+    else
+      warn "ztunnel 未启用（Day 22 起 deploy 默认开启 encryption.type=ztunnel）"
+    fi
 
     info "=== 5. 监控栈冒烟 (Day 20) ==="
     # 5.1 全组件就绪
@@ -385,6 +487,28 @@ case $ACTION in
     fi
     ;;
 
+  mtls-on)
+    # Day 22: 注册 bookstore 进 ztunnel mTLS（命名空间级，官方唯一注册粒度）。
+    # 注册后 enrolled↔enrolled 流量走 HBONE:15008 加密；网关那跳
+    # （hostNetwork cilium-envoy → Pod）不加密但照常通（官方加密矩阵表）。
+    # ⚠️ 官方 Limitations：ztunnel 干扰 L4 网络策略——注册前先跑 task k8s-test
+    # 留基线，注册后再跑对比（失效模式见 docs/day22）。
+    helm status cilium -n kube-system >/dev/null 2>&1 || error "cilium release 不存在"
+    kubectl get cm -n kube-system cilium-config -o yaml | grep -q "enable-ztunnel: \"true\"" || \
+      error "ztunnel 未启用——先跑 task k8s-deploy（encryption.type=ztunnel）"
+    ensure_ztunnel_secrets
+    kubectl label namespace bookstore io.cilium/mtls-enabled=true --overwrite
+    info "已注册 bookstore → io.cilium/mtls-enabled=true"
+    info "验证: kubectl get ns -l io.cilium/mtls-enabled=true"
+    info "加密实测: 见 docs/day22（tcpdump port 15008 / statedb dump）"
+    ;;
+
+  mtls-off)
+    # 摘注册 = 完整回滚路径之一（另一条是 helm rollback cilium）
+    kubectl label namespace bookstore io.cilium/mtls-enabled- 2>/dev/null || true
+    info "已摘除 namespace 注册标签（Pod 内 iptables 规则由 reconciler 清理）"
+    ;;
+
   delete)
     warn "=== 清理资源 ==="
     k3d cluster delete $CLUSTER_NAME 2>/dev/null || warn "集群不存在"
@@ -392,15 +516,17 @@ case $ACTION in
     ;;
 
   *)
-    echo "用法: $0 {deploy|status|lint|logs|test|port-forward|hubble|delete}"
+    echo "用法: $0 {deploy|status|lint|logs|test|port-forward|hubble|mtls-on|mtls-off|delete}"
     echo ""
     echo "  deploy       - 创建 Cilium 集群并以 Helm 部署全部服务（CRDs + Cilium + chart）"
     echo "  status       - 查看部署状态（含 Helm release）"
     echo "  lint         - helm lint + template 渲染体检（不碰集群）"
     echo "  logs         - 查看日志 (logs [book-service|order-service|admin-service|redis|rabbitmq|cilium|hubble-relay|hubble-ui])"
-    echo "  test         - Helm release + Gateway 入口 + 健康检查 + HPA/NetworkPolicy 冒烟"
+    echo "  test         - Helm release + Gateway 入口 + 健康检查 + HPA/NP/L7 冒烟"
     echo "  port-forward - 转发 book gRPC 到本地（order/admin 走 Gateway :80）"
     echo "  hubble       - 检查 Hubble UI (localhost:12000，NodePort 直达)"
+    echo "  mtls-on      - 注册 bookstore 进 ztunnel mTLS（Day 22，注册前先留 k8s-test 基线）"
+    echo "  mtls-off     - 摘除注册标签（回滚）"
     echo "  delete       - 删除集群"
     exit 1
     ;;

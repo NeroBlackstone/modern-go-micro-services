@@ -3,8 +3,9 @@
 # 全部是同命名空间 Pod 身份（podSelector），标准写法最稳。
 #
 # 矩阵（入站方向）：
-#   book-service:9092  ← order-service (gRPC)
+#   book-service:9092  ← order-service (gRPC)【Day 22 起走 L7：l7-authorization.yaml】
 #   book-service:9093  ← 健康检查（/metrics 已随 Day 20 指标改走 OTLP 删除）
+#   order:8080/admin:8084 ← oathkeeper【Day 22 起走 L7：l7-authorization.yaml】
 #   postgres-book:5432 ← book-service
 #   postgres-order:5432← order-service, admin-service
 #   redis:6379         ← book-service
@@ -13,14 +14,14 @@
 #   oathkeeper:4455/4456 ← （网关那一跳在 allow-gateway，保留身份 ingress）
 #   kratos:4433          ← oathkeeper (cookie_session/bearer_token → whoami)
 #   keto:4466            ← oathkeeper (keto_engine_acp_ory Check API)
-#   order:8080/admin:8084← oathkeeper (反代 upstream)
 #   webhook:8080         ← kratos (注册后钩子)
 #   keto:4467            ← webhook (写 Group:users), keto-init (导入关系元组)
 #   postgres-kratos:5432 ← kratos
 #   postgres-keto:5432   ← keto
 {{- if .Values.networkPolicies.enabled }}
 ---
-# order → book (gRPC 9092) + 9093 健康检查
+# order → book 9093 健康检查（9092 gRPC 已于 Day 22 挪进 l7-authorization.yaml
+# 的 L7 规则——L4-only 放行会叠加击穿 L7，见该文件头"叠加语义的坑"）
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -40,8 +41,6 @@ spec:
             matchLabels:
               app: order-service
       ports:
-        - protocol: TCP
-          port: 9092
         - protocol: TCP
           port: 9093
 ---
@@ -185,34 +184,8 @@ spec:
       ports:
         - protocol: TCP
           port: 4466
----
-# oathkeeper 反代 → order/admin（第二跳，普通 Pod 身份；取代原网关直连）
-# matchExpressions 一条策略覆盖两个后端（各自只监听 8080 / 8084）
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: allow-oathkeeper-to-apps
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "bookstore.labels" (dict "root" . "name" "oathkeeper") | nindent 4 }}
-spec:
-  podSelector:
-    matchExpressions:
-      - key: app
-        operator: In
-        values: [order-service, admin-service]
-  policyTypes:
-    - Ingress
-  ingress:
-    - from:
-        - podSelector:
-            matchLabels:
-              app: oathkeeper
-      ports:
-        - protocol: TCP
-          port: 8080
-        - protocol: TCP
-          port: 8084
+# （Day 22 删除：oathkeeper → order/admin 的 L4-only 放行已升级为
+#  l7-authorization.yaml 的 L7 规则——保留 L4-only 会叠加击穿 L7）
 ---
 # kratos → webhook（注册后钩子写 Keto）
 apiVersion: networking.k8s.io/v1
