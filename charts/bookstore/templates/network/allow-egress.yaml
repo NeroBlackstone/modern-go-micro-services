@@ -1,0 +1,336 @@
+# Day 23: 出站白名单——Egress 方向的"依赖矩阵 → 策略"
+# 见 docs/day23/02-architecture.md（出站矩阵与设计决策）
+#
+# 与入站（allow-mesh.yaml）的聚合方式刻意不同：
+#   入站按"接收端"聚——一条 NP 守一个服务的门（谁可以连我）
+#   出站按"发起端"聚——一张 NP 列一个 Pod 能去哪。default-deny-egress
+#   的语义就是"每个 Pod 自己声明目的地"，策略天然以 source 为轴；
+#   镜像入站的逐对写法会把 NP 数翻倍且没有多出任何判决
+#   （双向判决 = 源的 egress ∧ 目的的 ingress，两边各写一半即可）
+#
+# 出站矩阵（镜像 Day 18/21/22 入站矩阵，外加入站矩阵没有的两个方向）：
+#   order-service   → book:9092(gRPC)/9093(健康), postgres-order:5432,
+#                     rabbitmq:5672, otelcol.monitoring:4318（跨 ns · Day 20 OTLP）
+#   book-service    → postgres-book:5432, redis:6379, otelcol:4318
+#   admin-service   → postgres-order:5432, otelcol:4318
+#   oathkeeper      → order:8080, admin:8084（L7 判决仍在接收端，见下）,
+#                     kratos:4433, keto:4466
+#   kratos          → webhook:8080, postgres-kratos:5432
+#   keto + keto-init→ postgres-keto:5432, keto:4467（init 只用 4467）
+#   webhook         → keto:4467
+#   rabbitmq        → 仅 DNS（单节点无对端，erlang 需名字解析）
+#   postgres×4/redis→ 零出站——default-deny-egress 全断，不给任何 allow 条目
+#                     （存储层被攻陷也无处可去，Day 23 最硬的一句话）
+#   上述除存储外全员 → kube-dns:53（allow-dns-egress 按 label 集中放行）
+#
+# 设计要点：
+#   · 出站只做 L4 端口白名单：L7 判决者在接收端（Day 22 三段规则），
+#     出站再写一遍 L7 只会多一处与 rules.json 的漂移面，违反"一处判决"
+#   · DNS 单独成条、按 label 圈人——集中维护，存储 Pod 连 DNS 都不给
+#   · 不引入任何 Gateway API 改动（Day 23 范围红线，docs/day23/02 §五）
+{{- if .Values.networkPolicies.enabled }}
+---
+# DNS 出站（共享条）：短名解析是全部服务发现的前提，漏一条业务链就断。
+# 目的地用 kube-system + k8s-app=kube-dns 双选择器钉死——不是放行整个
+# kube-system，更不是 0.0.0.0/0。
+# 已知边界（如实记录）：查询内容经 CoreDNS 转发上游，DNS 隧道类外泄
+# 在白名单模型之外，见 docs/day23/02 §四。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "bookstore") | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values:
+          - order-service
+          - book-service
+          - admin-service
+          - oathkeeper
+          - kratos
+          - keto
+          - keto-init
+          - webhook
+          - rabbitmq
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+# order-service 出站
+# 9093 与入站矩阵对称（allow-order-to-book 的健康检查位，调试用）；
+# kratos 的 public_url/admin_url 在配置里但运行时零调用（grep 无引用），不放行
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-order-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "order-service") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: order-service
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: book-service
+      ports:
+        - protocol: TCP
+          port: 9092        # gRPC（L7 方法白名单在接收端 l7-order-to-book-grpc）
+        - protocol: TCP
+          port: 9093        # 健康检查
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres-order
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - podSelector:
+            matchLabels:
+              app: rabbitmq
+      ports:
+        - protocol: TCP
+          port: 5672
+    # 跨命名空间：OTLP 出口（Day 20 统一 Collector）。monitoring ns 无任何
+    # NetworkPolicy → 这条是该方向唯一的判决者
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app: opentelemetry-collector
+      ports:
+        - protocol: TCP
+          port: 4318
+---
+# book-service 出站
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-book-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "book-service") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: book-service
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres-book
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - podSelector:
+            matchLabels:
+              app: redis
+      ports:
+        - protocol: TCP
+          port: 6379
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app: opentelemetry-collector
+      ports:
+        - protocol: TCP
+          port: 4318
+---
+# admin-service 出站（配置文件带 rabbitmq 段但代码零引用——Day 18 已 grep
+# 确认，配置是 Compose 时代的残留，不放行）
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-admin-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "admin-service") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: admin-service
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres-order
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app: opentelemetry-collector
+      ports:
+        - protocol: TCP
+          port: 4318
+---
+# oathkeeper 出站（认证链发起端：whoami → kratos、Check → keto、反代 → apps）
+# 只做 L4 端口：oathkeeper→order/admin 的方法/路径判决在接收端
+# （l7-oathkeeper-to-order/admin），两边各判一半，叠加无交集
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-oathkeeper-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "oathkeeper") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: oathkeeper
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: order-service
+      ports:
+        - protocol: TCP
+          port: 8080
+    - to:
+        - podSelector:
+            matchLabels:
+              app: admin-service
+      ports:
+        - protocol: TCP
+          port: 8084
+    - to:
+        - podSelector:
+            matchLabels:
+              app: kratos
+      ports:
+        - protocol: TCP
+          port: 4433        # sessions/whoami
+    - to:
+        - podSelector:
+            matchLabels:
+              app: keto
+      ports:
+        - protocol: TCP
+          port: 4466        # Check API（读）
+---
+# kratos 出站（注册后钩子 → webhook；DSN → postgres-kratos）
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-kratos-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "kratos") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: kratos
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: webhook
+      ports:
+        - protocol: TCP
+          port: 8080
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres-kratos
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+# keto + keto-init 出站（Helm hook Job 与本体共用一张单——两个角色
+# 都只对 keto/postgres-keto 有出站，规则并集写在一起）
+# 注：keto-init → postgres-keto:5432 会被本条放行，但入站侧
+# allow-keto-to-postgres 只认 app=keto——双向判决下打不进去，无害
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-keto-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "keto") | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values: [keto, keto-init]
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres-keto
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - podSelector:
+            matchLabels:
+              app: keto
+      ports:
+        - protocol: TCP
+          port: 4467        # Write API（keto-init 关系元组导入）
+---
+# webhook 出站（Kratos 注册钩子 → Keto Group:users 写入）
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-webhook-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "webhook") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: webhook
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: keto
+      ports:
+        - protocol: TCP
+          port: 4467
+{{- end }}

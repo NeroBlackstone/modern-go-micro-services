@@ -1,10 +1,12 @@
-# 默认拒绝入站：bookstore 命名空间全员 Ingress 白名单化
+# 默认拒绝：bookstore 命名空间全员入站 + 出站白名单化
 # 原 k8s/network/default-deny.yaml，Day 19 收编（Day 18 · 见 docs/day18/01-concepts.md）
+# Day 23 补上 Egress 孪生（出站空白收口 · 见 docs/day23/01-concepts.md）
 #
 # 语义：
 #   podSelector: {}  → 选中本命名空间所有 Pod
-#   只列 Ingress     → Egress 不管（白名单出站是后续 Day 的事）
-#   没有任何 from/ports → 一律拒绝
+#   Ingress / Egress 拆成两条 NP（K8s 语义：被选中且声明了某方向
+#   policyType = 该方向 default-deny，规则由 allow-* 叠加放行）
+#   没有任何 from/to/ports → 一律拒绝
 #
 # ⚠️ 与 allow-* 必须同生共死（values 里同一个开关 networkPolicies.enabled）。
 # Day 18 手工 apply 时的顺序讲究（先 allow 后 deny）在 Helm 里由
@@ -21,4 +23,20 @@ spec:
   podSelector: {}
   policyTypes:
     - Ingress
+---
+# Day 23: 出站 default-deny——入站孪生
+# 白名单在 allow-egress.yaml（按发起端聚合）。没有它，被攻陷的 Pod
+# 可以任意对外建连（数据外泄/信道回连/横向移动），入站矩阵管不到
+# "从我这里出去"的包——两个方向是两笔独立的账。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "bookstore") | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
 {{- end }}

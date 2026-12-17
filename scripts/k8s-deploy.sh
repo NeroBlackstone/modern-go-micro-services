@@ -366,15 +366,19 @@ case $ACTION in
     CNP_COUNT=$(kubectl get ciliumnetworkpolicy -n bookstore --no-headers 2>/dev/null | wc -l)
     info "标准 NetworkPolicy: ${NP_COUNT} 条, CiliumNetworkPolicy: ${CNP_COUNT} 条"
     # Day 21：+8 条认证链 NP（原 11 → 19）；Day 22：oathkeeper→apps 的 L4-only NP
-    # 删除升级为 L7 CNP（19→18），CNP 1→4（gateway 内嵌 L7 + 段2a/2b + gRPC）
-    [ "$NP_COUNT" -ge 15 ] || error "NetworkPolicy 数量不对（预期 ≥15，见 charts/bookstore/templates/network/）"
+    # 删除升级为 L7 CNP（19→18），CNP 1→4（gateway 内嵌 L7 + 段2a/2b + gRPC）；
+    # Day 23：+9 条 Egress NP（default-deny-egress + allow-egress 8 条，18→27）
+    [ "$NP_COUNT" -ge 26 ] || error "NetworkPolicy 数量不对（预期 ≥26，见 charts/bookstore/templates/network/）"
     [ "$CNP_COUNT" -ge 4 ] || error "CiliumNetworkPolicy 数量不对（预期 ≥4：gateway L7 + 段2 两条 + gRPC，Day 22）"
-    # 反向语义冒烟：白名单外的 Pod 打 order 应超时（实测法，Day 22 起真打）
+    # 反向语义冒烟：白名单外的 Pod 打 order 应超时（实测法，Day 22 起真打）。
+    # Day 23 起这条是"双侧判决"：kratos 的 egress 白名单同样不含 order
+    # （allow-egress），ingress/egress 任一侧都会拒——"链路被拒"结论不变，
+    # 但要单独看 ingress 判决用 hubble observe（见 docs/day23/04 §三）
     RC=0
     kubectl exec -n bookstore deploy/kratos -c kratos -- wget -T 4 -qO- \
       http://order-service:8080/health >/dev/null 2>&1 || RC=$?
     [ "$RC" -ne 0 ] || error "白名单外 kratos→order:8080 竟然通了（L3 矩阵失效）"
-    info "反向冒烟: kratos→order 被拒 ✓（L3 矩阵实测）"
+    info "反向冒烟: kratos→order 被拒 ✓（L3 矩阵实测；Day 23 起 ingress+egress 双侧判决）"
     info "NetworkPolicy 就绪（正向链路已通 + 反向实测被拒）"
 
     info "=== 4b. L7 授权冒烟 (Day 22: CiliumNetworkPolicy rules.http) ==="
@@ -404,6 +408,39 @@ case $ACTION in
     else
       warn "ztunnel 未启用（Day 22 起 deploy 默认开启 encryption.type=ztunnel）"
     fi
+
+    info "=== 4d. Egress 白名单冒烟 (Day 23: default-deny-egress + allow-egress) ==="
+    # 正向①：同 ns 最短业务链（order egress → book ingress 9093 双侧放行）
+    RC=0
+    kubectl exec -n bookstore deploy/order-service -c order-service -- \
+      wget -T 5 -qO- http://book-service:9093/health >/dev/null 2>&1 || RC=$?
+    [ "$RC" -eq 0 ] || error "出站正向①失败：order→book:9093 不通（allow-order-egress / DNS）"
+    info "正向①: order→book:9093 ✓"
+
+    # 正向②：跨 ns OTLP 出站（5.x 的指标到达是它的活证据，这里直连再验一次）。
+    # otelcol 对 GET / 回 HTTP 错误码（wget 视为失败）——用 -S 抓状态行，
+    # 有 "HTTP/" 即 DNS+TCP 都通；没有 = 出站被拒或解析失败
+    OT=$(kubectl exec -n bookstore deploy/order-service -c order-service -- \
+      wget -T 5 -S -O /dev/null http://otelcol.monitoring:4318/ 2>&1 || true)
+    echo "$OT" | grep -q "HTTP/" || \
+      error "出站正向②失败：order→otelcol.monitoring:4318（$OT）"
+    info "正向②: order→otelcol.monitoring:4318 ✓"
+
+    # 正向③：DNS 出站（busybox nslookup 不吃 search 域——Day 22 坑，用 FQDN）
+    kubectl exec -n bookstore deploy/order-service -c order-service -- \
+      nslookup rabbitmq.bookstore.svc.cluster.local >/dev/null 2>&1 || \
+      error "出站正向③失败：DNS 解析不通（allow-dns-egress → kube-dns:53）"
+    info "正向③: DNS 解析 ✓"
+
+    # 反向（egress 单侧判决）：book → grafana.monitoring:3000。
+    # monitoring ns 无任何 NetworkPolicy → 入站侧必然放行，
+    # 超时 = 纯出站判决——入站矩阵给不了这个隔离验证（Day 23 的标志性用例）
+    RC=0
+    kubectl exec -n bookstore deploy/book-service -c book-service -- \
+      wget -T 4 -qO- http://grafana.monitoring:3000/api/health >/dev/null 2>&1 || RC=$?
+    [ "$RC" -ne 0 ] || error "出站白名单失效：book→grafana.monitoring 竟然通了（default-deny-egress 未生效）"
+    info "反向: book→grafana.monitoring 被拒 ✓（egress 单侧判决）"
+    info "Egress 白名单就绪（正向三链 + 反向单侧判决）"
 
     info "=== 5. 监控栈冒烟 (Day 20) ==="
     # 5.1 全组件就绪
@@ -522,7 +559,7 @@ case $ACTION in
     echo "  status       - 查看部署状态（含 Helm release）"
     echo "  lint         - helm lint + template 渲染体检（不碰集群）"
     echo "  logs         - 查看日志 (logs [book-service|order-service|admin-service|redis|rabbitmq|cilium|hubble-relay|hubble-ui])"
-    echo "  test         - Helm release + Gateway 入口 + 健康检查 + HPA/NP/L7 冒烟"
+    echo "  test         - Helm release + Gateway 入口 + 健康检查 + HPA/NP/L7/Egress 冒烟"
     echo "  port-forward - 转发 book gRPC 到本地（order/admin 走 Gateway :80）"
     echo "  hubble       - 检查 Hubble UI (localhost:12000，NodePort 直达)"
     echo "  mtls-on      - 注册 bookstore 进 ztunnel mTLS（Day 22，注册前先留 k8s-test 基线）"

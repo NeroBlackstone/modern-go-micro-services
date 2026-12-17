@@ -13,10 +13,11 @@
 # HTTPRoute 的 hostname 后缀：order.{{ domain }} / admin.{{ domain }}
 domain: bookstore.local
 
-# ---- 网络策略（Day 18 的 13 条白名单：11 标准 NP + 2 Cilium CNP）----
+# ---- 网络策略（Day 18 入站白名单 → Day 23 补齐出站：Ingress+Egress 双向）----
 networkPolicies:
-  enabled: true            # 整组开关：default-deny 与 allow-* 必须同生共死，
-                           # 单关 default-deny 会让白名单形同虚设（Day 18 语义）
+  enabled: true            # 整组开关：default-deny（Ingress/Egress 两条）与
+                           # allow-* 必须同生共死，单关 default-deny 会让
+                           # 白名单形同虚设（Day 18 语义，Day 23 起两向都管）
   # kubelet 探针 + port-forward 的来源网段（allow-debug 用）——环境相关，进 values
   hostCIDRs:
     - 10.42.0.0/16         # Pod 网段（host 身份流量经 cilium_host）
