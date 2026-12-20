@@ -14,7 +14,7 @@ metadata:
   name: hydra-login-consent-config
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "bookstore.labels" (dict "root" . "name" "hydra-login-consent") | nindent 4 }}
+    {{- include "iam.labels" (dict "root" . "name" "hydra-login-consent") | nindent 4 }}
 data:
   {{- range $key, $value := .Values.hydraLoginConsent.config }}
   {{ $key }}: {{ $value | quote }}
@@ -28,7 +28,7 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     app: hydra-login-consent
-    {{- include "bookstore.labels" (dict "root" . "name" "hydra-login-consent") | nindent 4 }}
+    {{- include "iam.labels" (dict "root" . "name" "hydra-login-consent") | nindent 4 }}
 spec:
   replicas: {{ .Values.hydraLoginConsent.replicaCount }}
   selector:
@@ -39,7 +39,7 @@ spec:
       labels:
         app: hydra-login-consent
       annotations:
-        {{- include "bookstore.checksums" (dict "config" .Values.hydraLoginConsent.config "secret" dict) | nindent 8 }}
+        {{- include "iam.checksums" (dict "config" .Values.hydraLoginConsent.config "secret" dict) | nindent 8 }}
     spec:
       containers:
         - name: hydra-login-consent
@@ -89,7 +89,7 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     app: hydra-login-consent
-    {{- include "bookstore.labels" (dict "root" . "name" "hydra-login-consent") | nindent 4 }}
+    {{- include "iam.labels" (dict "root" . "name" "hydra-login-consent") | nindent 4 }}
 spec:
   type: ClusterIP
   selector:

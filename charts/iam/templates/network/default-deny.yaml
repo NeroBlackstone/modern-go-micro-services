@@ -1,0 +1,31 @@
+# 默认拒绝：iam 命名空间全员入站 + 出站白名单化（Day 25 自 bookstore 拆入）
+# 语义与 Day 18/23 完全一致，只是判决面换到了身份面命名空间：
+#   podSelector: {}  → 选中本命名空间所有 Pod
+#   Ingress / Egress 拆成两条 NP，规则由 allow-* 叠加放行
+#
+# ⚠️ 与 allow-* 必须同生共死（values 里同一个开关 networkPolicies.enabled）。
+{{- if .Values.networkPolicies.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "iam.labels" (dict "root" . "name" "iam") | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "iam.labels" (dict "root" . "name" "iam") | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+{{- end }}

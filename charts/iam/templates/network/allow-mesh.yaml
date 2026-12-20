@@ -1,0 +1,131 @@
+# 身份面服务间白名单（Day 25 自 bookstore allow-mesh.yaml 拆入）
+# 全部是同命名空间（iam）Pod 身份，标准 NP 写法。
+#
+# 矩阵（入站方向）：
+#   kratos:4433          ← hydra-login-consent（whoami 会话校验）
+#   hydra:4445           ← hydra-login-consent（accept challenge）
+#   postgres-kratos:5432 ← kratos
+#   postgres-hydra:5432  ← hydra
+#   mock-idp:8080        ← kratos（RP 换 token / discovery，同集群短名）
+# 注：网关那一跳在 allow-gateway（保留身份 ingress）；
+#     shop 集群的 oathkeeper→whoami 是跨集群流量，经本网关进来，
+#     同样由 allow-gateway-to-kratos 放行——它不再以 Pod 身份出现。
+{{- if .Values.networkPolicies.enabled }}
+---
+# 桥 → kratos（whoami 会话校验）
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-hydra-login-consent-to-kratos
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "iam.labels" (dict "root" . "name" "kratos") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: kratos
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: hydra-login-consent
+      ports:
+        - protocol: TCP
+          port: 4433
+---
+# 桥 → hydra 管理 API（challenge get/accept；4444 公共端点的入站是网关 CNP）
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-hydra-login-consent-to-hydra
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "iam.labels" (dict "root" . "name" "hydra") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: hydra
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: hydra-login-consent
+      ports:
+        - protocol: TCP
+          port: 4445
+---
+# kratos → postgres-kratos
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-kratos-to-postgres
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "iam.labels" (dict "root" . "name" "postgres-kratos") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres-kratos
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: kratos
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+# hydra → postgres-hydra
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-hydra-to-postgres
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "iam.labels" (dict "root" . "name" "postgres-hydra") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres-hydra
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: hydra
+      ports:
+        - protocol: TCP
+          port: 5432
+{{- end }}
+{{- if .Values.mockIdp.enabled }}
+---
+# kratos → mock-idp（RP 侧：discovery/jwks + code 换 token，与 egress 配对）
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-kratos-to-mock-idp
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "iam.labels" (dict "root" . "name" "mock-idp") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: mock-idp
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: kratos
+      ports:
+        - protocol: TCP
+          port: 8080
+{{- end }}

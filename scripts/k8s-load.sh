@@ -13,7 +13,7 @@ set -e
 CONCURRENCY=${1:-30}
 DURATION=${2:-60}
 URL="http://localhost/api/v1/orders"
-HOST_HEADER="Host: order.bookstore.local"
+HOST_HEADER="Host: order.bookstore.corp.local"
 PF_PORT=14433          # 本地映射端口，避开宿主 4433 可能的占用
 
 # ---- 会话获取：port-forward kratos → 注册（容忍已存在）→ 登录 ----

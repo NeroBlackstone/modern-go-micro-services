@@ -15,7 +15,7 @@ namespace/relation 映射（Order:viewers / Review:writers / Order:managers）�
 Compose 时代所有测试都打 `Host: localhost`，规则写死
 `http://localhost(:[0-9]+)?/...` 即可匹配。
 
-K8s 里 Oathkeeper 反代收到的是 `http://order.bookstore.local/...`，
+K8s 里 Oathkeeper 反代收到的是 `http://order.bookstore.corp.local/...`，
 主机名必须通配：`https?://[^/]+/...`（`https?` 同时覆盖 http/https）。
 
 ## 2. /health 规则按主机名拆分
@@ -33,6 +33,25 @@ K8s 里 Oathkeeper 反代收到的是 `http://order.bookstore.local/...`，
 `order-service:8080` / `admin-service:8084` 在 K8s 同命名空间短名可解析，
 且与 Compose 服务同名——这是方案 A（反代模式）的红利：
 ExternalAuth 方案下 upstream 只是元数据，反代方案下它真正生效。
+
+## 4. Day 26：三条保护规则新增 jwt 认证器（桌面/CLI Bearer 通道）
+
+认证器顺序固定为 `cookie_session → jwt → bearer_token`，顺序即优先级：
+
+- **cookie_session**（第一）：web 浏览器带 `ory_kratos_session` cookie，
+  照旧走 whoami——本改动不碰 web 路径；
+- **jwt**（第二）：只吃三段 JWT（hydra 签发的 access_token，`strategies.access_token=jwt`），
+  本地验签（JWKS 后台缓存，不在每请求热路径）；非 JWT 凭证返回
+  NotResponsible **继续下探**——这是 oathkeeper 官方为"同一位置多种令牌"
+  设计的 fallthrough 语义；
+- **bearer_token**（第三）：抓任何 `Authorization: Bearer <串>` 就打 whoami，
+  所以**必须排在 jwt 后面**——排前面的话它会把 hydra AT 也抓走送 kratos
+  （kratos 不认识 hydra 票 → 401），桌面/CLI 永远进不来。
+
+配套改动：hydra 侧 `STRATEGIES_ACCESS_TOKEN=jwt`（charts/iam values env 覆盖；
+键名是 `strategies.access_token`，day11 文档的 `oauth2.access_token_strategy`
+是错的——无效值静默回落 opaque）。sub = kratos identity ID（login accept
+force_subject_identifier），keto 判决的 subject 与 cookie 路径同源。
 
 ## 同步义务
 

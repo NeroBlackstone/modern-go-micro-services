@@ -6,6 +6,8 @@
 #   2. authorizer：keto_engine_acp_ory（遗留 API，现代 Keto 已移除 → 404）迁为
 #      remote_json 直调 /relation-tuples/check（见 02 篇决策 7、03 篇坑 5）。
 #   3. preserve_path 保持 true 的语义澄清注释（false 会用原始路径覆盖 check URL——坑 4）。
+#   4. Day 26 新增 jwt 认证器（hydra AT 本地验签，桌面/CLI Bearer 通道），
+#      规则里必须排在 bearer_token 之前——排序理由见该认证器注释。
 # 文档: https://www.ory.sh/oathkeeper/docs/configuration
 
 version: "v0.40.9"
@@ -37,7 +39,10 @@ authenticators:
   cookie_session:
     enabled: true
     config:
-      check_session_url: http://kratos:4433/sessions/whoami
+      # Day 25: whoami 跨集群——kratos 在 corp 集群，本配置在 shop 集群。
+      # auth.corp.local 由 shop CoreDNS 解析到 corp 入口（内网 split-horizon），
+      # 经 corp 网关进 kratos——每个业务请求多一跳真实网络（热路径代价，docs/day25/02）
+      check_session_url: http://auth.corp.local/sessions/whoami
       preserve_path: true   # true=保留 check_session_url 自己的路径（false 会用原始请求路径覆盖！Day21坑4）
       subject_from: identity.id
       extra_from: identity.traits
@@ -47,10 +52,30 @@ authenticators:
   bearer_token:
     enabled: true
     config:
-      check_session_url: http://kratos:4433/sessions/whoami
+      # Day 25: whoami 跨集群——kratos 在 corp 集群，本配置在 shop 集群。
+      # auth.corp.local 由 shop CoreDNS 解析到 corp 入口（内网 split-horizon），
+      # 经 corp 网关进 kratos——每个业务请求多一跳真实网络（热路径代价，docs/day25/02）
+      check_session_url: http://auth.corp.local/sessions/whoami
       preserve_path: true   # true=保留 check_session_url 自己的路径（false 会用原始请求路径覆盖！Day21坑4）
       subject_from: identity.id
       extra_from: identity.traits
+
+  # Day 26: hydra AT 的本地验签通道（桌面/CLI 的 Authorization: Bearer）。
+  # web 浏览器路径不变（cookie_session → whoami 跨集群）；本认证器只吃
+  # 三段 JWT，非 JWT 凭证（如 ory_st_* 会话 token）返回 NotResponsible
+  # 继续下探到 bearer_token——所以规则里 jwt 必须排在 bearer_token **之前**：
+  # bearer_token 会把任何 Bearer 串都抓去打 whoami，排它后面 hydra AT
+  # 就永远轮不到（两个认证器读同一个头，顺序即优先级）。
+  # JWKS 走 discovery 宣告的 auth.corp.local/.well-known/jwks.json
+  # （shop CoreDNS → edge → corp 网关），后台周期拉取缓存，不在每请求热路径。
+  jwt:
+    enabled: true
+    config:
+      jwks_urls:
+        - http://auth.corp.local/.well-known/jwks.json
+      trusted_issuers:
+        - http://auth.corp.local
+      scope_strategy: none
 
   noop:
     enabled: true

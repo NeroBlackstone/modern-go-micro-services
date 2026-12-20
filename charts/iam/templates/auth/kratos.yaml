@@ -13,7 +13,7 @@ metadata:
   name: kratos-config
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "bookstore.labels" (dict "root" . "name" "kratos") | nindent 4 }}
+    {{- include "iam.labels" (dict "root" . "name" "kratos") | nindent 4 }}
 data:
   {{- range $key, $value := .Values.kratos.config }}
   {{ $key }}: {{ $value | quote }}
@@ -35,7 +35,7 @@ metadata:
   name: kratos-secret
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "bookstore.labels" (dict "root" . "name" "kratos") | nindent 4 }}
+    {{- include "iam.labels" (dict "root" . "name" "kratos") | nindent 4 }}
 type: Opaque
 stringData:
   {{- range $key, $value := .Values.kratos.secret }}
@@ -50,7 +50,7 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     app: kratos
-    {{- include "bookstore.labels" (dict "root" . "name" "kratos") | nindent 4 }}
+    {{- include "iam.labels" (dict "root" . "name" "kratos") | nindent 4 }}
 spec:
   replicas: {{ .Values.kratos.replicaCount }}
   selector:
@@ -61,7 +61,7 @@ spec:
       labels:
         app: kratos
       annotations:
-        {{- include "bookstore.checksums" (dict "config" .Values.kratos.config "secret" .Values.kratos.secret) | nindent 8 }}
+        {{- include "iam.checksums" (dict "config" .Values.kratos.config "secret" .Values.kratos.secret) | nindent 8 }}
         # 文件类配置不进 values，单独算哈希：改 files/auth/kratos/* → 滚动更新
         checksum/files: {{ list
             (.Files.Get "files/auth/kratos/kratos.yml")
@@ -150,7 +150,7 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     app: kratos
-    {{- include "bookstore.labels" (dict "root" . "name" "kratos") | nindent 4 }}
+    {{- include "iam.labels" (dict "root" . "name" "kratos") | nindent 4 }}
 spec:
   type: ClusterIP
   selector:

@@ -1,0 +1,19 @@
+# Day 25: corp 集群自有网关（两集群各一个入口——模拟真实：身份面集群
+# 与业务群集群各有各的 LB，浏览器侧由 edge 按域名分流到对应集群）。
+# GatewayClass "cilium" 由 Cilium 安装时自动创建（与 bookstore 侧同款）。
+{{- if .Values.gateway.enabled }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ .Values.gateway.name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "iam.labels" (dict "root" . "name" "iam-gateway") | nindent 4 }}
+spec:
+  gatewayClassName: {{ .Values.gateway.className }}
+  listeners:
+    # 单个 HTTP 监听器，hostname 交给各 HTTPRoute 声明（host 路由）
+    - name: http
+      protocol: HTTP
+      port: {{ .Values.gateway.port }}
+{{- end }}

@@ -10,8 +10,22 @@
 # 模板自动生成 env 引用（见 templates/services/*.yaml）。
 # ============================================================
 
-# HTTPRoute 的 hostname 后缀：order.{{ domain }} / admin.{{ domain }} / auth.{{ domain }}
-domain: bookstore.local
+# Day 25 两级域名：
+#   companyDomain  —— 公司父域（身份面 auth./idp. 与业务群同属它，
+#                     cookie Domain=corp.local 靠这层站点关系跨子域共享）
+#   businessDomain —— 书店业务群域（order./admin./grafana./internal. 前缀）
+companyDomain: corp.local
+businessDomain: bookstore.corp.local
+
+# ---- 跨集群边界（Day 25）----
+# 跨集群流量统一经宿主 edge 中转（docker raw PREROUTING 反欺骗规则拦
+# 直连对端容器 IP——实测踩过），路径：
+#   pod → 本桥网关 IP:80（= 宿主 edge）→ edge 按 Host 分发到对端集群
+# edgeCIDR = 本集群桥的网关 IP/32，由 scripts/k8s-deploy.sh --set 注入。
+# 当前唯一用途：oathkeeper 每请求 whoami → auth.corp.local（热路径跨集群，
+# Day 25 的核心教学点——代价真实可见，对策见 docs/day25/02）。
+crossCluster:
+  edgeCIDR: ""
 
 # ---- 网络策略（Day 18 入站白名单 → Day 23 补齐出站：Ingress+Egress 双向）----
 networkPolicies:
@@ -233,32 +247,17 @@ rabbitmq:
     RABBITMQ_DEFAULT_PASS: "guest"
 
 # ============================================================
-# Day 21: Ory 认证栈（自 Compose 迁移：kratos / oathkeeper / keto / webhook）
+# Day 21: Ory 授权栈（Day 25 拆分后留业务群的部分）
 # ------------------------------------------------------------
 # 方案 A（Oathkeeper 反代模式）：Gateway HTTPRoute → oathkeeper:4456，
 # 按 files/auth/oathkeeper/rules.json 逐规则认证/授权后转发 upstream。
-# 静态配置文件在 files/auth/（Helm .Files.Get 读取），values 只放
-# 环境相关与敏感项——与 Day 19 收录原则一致。
 #
-# 依赖链（与 Compose 相同）：
-#   postgres-kratos → kratos → webhook → keto → oathkeeper → Gateway
+# Day 25 分工：kratos/hydra/登录桥/mock-idp/postgres-kratos/hydra 已拆去
+# charts/iam（corp 集群）。这里留下的是**授权面**——身份判决跨集群打
+# auth.corp.local（whoami），授权判决（keto check）在本集群内完成。
+# 依赖链（Day 25 版）：
+#   [corp 集群] kratos ←(whoami 跨集群)─ oathkeeper → webhook → keto → Gateway
 # ============================================================
-postgresKratos:
-  enabled: true
-  image:
-    repository: postgres
-    tag: "18-alpine"
-    pullPolicy: IfNotPresent
-  storage: { size: 1Gi }
-  resources:
-    requests: { cpu: 500m, memory: 512Mi }
-    limits:   { cpu: 500m, memory: 512Mi }
-  config:
-    POSTGRES_DB: "kratos"
-    POSTGRES_USER: "kratos"
-  secret:
-    POSTGRES_PASSWORD: "kratos_secret"   # 必须与 kratos.secret.DSN 里的密码一致
-
 postgresKeto:
   enabled: true
   image:
@@ -274,63 +273,6 @@ postgresKeto:
     POSTGRES_USER: "keto"
   secret:
     POSTGRES_PASSWORD: "keto_secret"     # 必须与 keto.secret.DSN 里的密码一致
-
-postgresHydra:
-  enabled: true
-  image:
-    repository: postgres
-    tag: "18-alpine"
-    pullPolicy: IfNotPresent
-  storage: { size: 1Gi }
-  resources:
-    requests: { cpu: 500m, memory: 512Mi }
-    limits:   { cpu: 500m, memory: 512Mi }
-  config:
-    POSTGRES_DB: "hydra"
-    POSTGRES_USER: "hydra"
-  secret:
-    POSTGRES_PASSWORD: "hydra_secret"    # 必须与 hydra.secret.DSN 里的密码一致
-
-# ---- Day 24 追加: Mock OIDC IdP（三方登录的"对端"，协议道具非身份源）----
-mockIdp:
-  enabled: true
-  replicaCount: 1
-  image:
-    repository: bookstore-mock-idp   # k8s-deploy.sh --target mock-idp 构建，k3d 本地导入
-    tag: latest
-    pullPolicy: Never
-  resources:
-    requests: { cpu: 10m, memory: 16Mi }
-    limits:   { cpu: 100m, memory: 64Mi }
-  config:
-    # issuer 走集群内地址：discovery / id_token 校验是 Kratos 服务端发起，
-    # 浏览器永远不见 issuer（见 cmd/mock-idp 头注释）
-    ISSUER: "http://mock-idp:8080"
-    # discovery 里 authorization_endpoint 的前缀：浏览器跳的，必须是 idp 域
-    PUBLIC_BASE_URL: "http://idp.bookstore.local"
-    CLIENT_ID: "mock-idp-client"
-    CLIENT_SECRET: "mock-idp-secret"
-    # Kratos 回调（serve.public.base_url + /self-service/methods/oidc/callback/mock，
-    # v26 的 OIDC 回调路径）
-    ALLOWED_REDIRECT_URI: "http://auth.bookstore.local/self-service/methods/oidc/callback/mock"
-    PORT: "8080"
-    # ↑ PUBLIC_BASE_URL / ALLOWED_REDIRECT_URI 钉着 domain——改 domain 的
-    # 同源同步义务见 kratos.yml 头注释（三处联动）
-
-kratos:
-  enabled: true
-  replicaCount: 1          # 身份服务单副本：教学集群够用，HPA 挂账
-  image:
-    repository: oryd/kratos
-    tag: v26.2.0
-    pullPolicy: IfNotPresent
-  resources:
-    requests: { cpu: 100m, memory: 128Mi }
-    limits:   { cpu: 500m, memory: 256Mi }
-  config: {}               # 静态配置全在 files/auth/kratos（DSN 走 secret）
-  secret:
-    # DSN 与 configs/kratos/kratos.yml 里的 dsn 同值（env 覆盖文件，两处需一致）
-    DSN: "postgres://kratos:kratos_secret@postgres-kratos:5432/kratos?sslmode=disable"
 
 oathkeeper:
   enabled: true
@@ -375,51 +317,3 @@ webhook:
     # WEBHOOK_PORT=tcp://<cluster-ip>:8080 风格的服务发现变量，
     # 不覆盖的话代码读到的"端口"是一串 URL（Day 21 实测坑 1）
     WEBHOOK_PORT: "8080"
-
-# ---- Day 24: Hydra OAuth2/OIDC（Day 11 Compose 栈收编，桌面客户端入口）----
-hydra:
-  enabled: true
-  replicaCount: 1          # 与认证栈同为单副本，HPA 挂账 Day 21 §七
-  image:
-    repository: oryd/hydra
-    tag: v26.2.0           # 与 kratos/oathkeeper/keto 同一套 CalVer（compose 同款）
-    pullPolicy: IfNotPresent
-  resources:
-    requests: { cpu: 100m, memory: 128Mi }
-    limits:   { cpu: 500m, memory: 256Mi }
-  config:
-    # env 覆盖文件里的 URL（文件保持与 configs/hydra/hydra.yml 逐字节同源）。
-    # Compose 传 DSN env 是同款先例；这几条不覆盖的话：
-    #   · issuer 留 localhost:4444 → discovery 的 iss 与浏览器可达性全错
-    #   · login/consent 留 compose 服务名 → 浏览器解析不了 hydra-login-consent
-    URLS_SELF_ISSUER: "http://auth.bookstore.local"
-    URLS_LOGIN: "http://auth.bookstore.local/oauth2-ui/login"
-    URLS_CONSENT: "http://auth.bookstore.local/oauth2-ui/consent"
-    URLS_LOGOUT: "http://auth.bookstore.local/oauth2-ui/logout"
-    # Device Flow（Day 24 追加）：确认页在桥上（须调 admin API），
-    # 浏览器可见路径带 /oauth2-ui 前缀（网关 URLRewrite 剥给桥）
-    URLS_DEVICE_VERIFICATION: "http://auth.bookstore.local/oauth2-ui/device"
-    URLS_DEVICE_SUCCESS: "http://auth.bookstore.local/oauth2-ui/device/done"
-  secret:
-    # DSN 与 configs/hydra/hydra.yml 里的 dsn 同值（env 覆盖文件，两处需一致）
-    DSN: "postgres://hydra:hydra_secret@postgres-hydra:5432/hydra?sslmode=disable"
-
-hydraLoginConsent:
-  enabled: true
-  replicaCount: 1
-  image:
-    repository: bookstore-hydra-login-consent  # k8s-deploy.sh --target hydra-login-consent 构建，k3d 本地导入
-    tag: latest
-    pullPolicy: Never
-  resources:
-    requests: { cpu: 50m, memory: 32Mi }
-    limits:   { cpu: 200m, memory: 64Mi }
-  config:
-    HYDRA_ADMIN_URL: "http://hydra:4445"      # accept challenge 只走集群内管理 API（4445 不出网关）
-    KRATOS_PUBLIC_URL: "http://kratos:4433"   # 查会话：转发 ory_kratos_session 给 whoami
-    SERVER_PORT: "3001"
-    # 浏览器可达的公开地址（构造 return_to / 与网关 auth 域对齐）：
-    #   LOGIN_CONSENT_PUBLIC_URL/login = 登录挑战无 session 时的回跳落点
-    #   KRATOS_UI_URL                 = 送用户去登录的统一登录页（auth 域门户）
-    LOGIN_CONSENT_PUBLIC_URL: "http://auth.bookstore.local/oauth2-ui"
-    KRATOS_UI_URL: "http://auth.bookstore.local"

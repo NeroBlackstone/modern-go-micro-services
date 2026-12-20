@@ -1,0 +1,286 @@
+# Day 25: 统一登录页（auth.corp.local）——Day 24 三门户拆分的一半。
+# auth 页随身份面走：它和 Kratos 同一个 origin（本网关 Exact / 与
+# /self-service 同域），flow 的 fetch 全是同源请求；回跳的业务群门户
+# 由 return_to 声明、白名单仲裁（客户端预检 + Kratos 服务端对表两层）。
+#
+# 页面里的 origin 从 values 模板化（companyDomain/businessPortals）——
+# 比 Day 24 的写死字符串少一处同源义务；kratos.yml 是静态文件
+# （与 configs/ 逐字节同源），那头的域名仍需手工同步。
+{{- define "portal.files" -}}
+nginx.conf: |
+  worker_processes 1;
+  events { worker_connections 1024; }
+  http {
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+    sendfile on;
+    # auth 域 vhost：网关把 Exact `/` 送进来，按 Host 再确认一次
+    server {
+      listen 80;
+      server_name auth.{{ .Values.companyDomain }};
+      root /usr/share/nginx/html/auth;
+      index index.html;
+      location / { try_files $uri $uri/ =404; }
+    }
+    # default server：kubelet 探针打 Pod IP（Host=PodIP 落到这里）
+    server {
+      listen 80 default_server;
+      server_name _;
+      location = /health { return 200 "ok\n"; add_header Content-Type text/plain; }
+      location / { return 404; }
+    }
+  }
+auth.html: |
+  <!doctype html>
+  <html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>公司统一登录</title>
+    <style>
+      * { box-sizing: border-box; }
+      body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; background: #f6f7f9; color: #1c2733; }
+      main { max-width: 420px; margin: 64px auto; padding: 0 20px; }
+      .card { background: #fff; border: 1px solid #e3e7ec; border-radius: 12px; padding: 28px 32px; }
+      h1 { font-size: 20px; margin: 0 0 4px; }
+      .muted { color: #667085; font-size: 13.5px; line-height: 1.7; margin: 8px 0; }
+      label { display: block; font-size: 13px; margin: 14px 0 4px; color: #344054; }
+      input { width: 100%; padding: 9px 12px; border: 1px solid #d0d5dd; border-radius: 8px; font-size: 14px; }
+      form button, .btn { display: block; width: 100%; margin-top: 18px; padding: 10px; border-radius: 8px; border: 1px solid #1d4ed8; background: #1d4ed8; color: #fff; font-size: 14.5px; cursor: pointer; text-decoration: none; text-align: center; box-sizing: border-box; }
+      .btn.ghost { background: #fff; color: #1d4ed8; margin-top: 10px; }
+      a { color: #1d4ed8; }
+      .msg { padding: 8px 12px; border-radius: 8px; font-size: 13px; margin: 10px 0 0; }
+      .msg.error { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+      .switch { text-align: center; font-size: 13.5px; margin-top: 16px; }
+      .node-msg { color: #b91c1c; font-size: 12.5px; margin-top: 4px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div id="app"><p class="muted">加载中…</p></div>
+    </main>
+    <p class="muted" style="text-align:center">auth.{{ .Values.companyDomain }} —— 公司身份面的 UI 节点（Kratos self-service 渲染器）</p>
+    <script>
+      // 通用 Kratos self-service 渲染器：一个页面接 login/registration/
+      // recovery/verification/settings 五种 flow——ui_url 是全局单值，
+      // 回跳哪个业务群门户由发起时的 return_to 决定（Kratos 标准做法）。
+      // Day 25：业务群清单进 values（companyDomain 侧的"信赖方列表"），
+      // 与 kratos.yml 的 allowed_return_urls 两层对表（客户端预检 + 服务端仲裁）。
+      const ALLOWED_RETURN = [
+        {{- range $i, $p := .Values.businessPortals }}
+        {{ if $i }},{{ end }}"{{ $p }}"
+        {{- end }},
+        "http://auth.{{ .Values.companyDomain }}/"
+      ];
+      const DEFAULT_RETURN = "{{ index .Values.businessPortals 0 }}";
+      const app = document.getElementById("app");
+      const params = new URLSearchParams(location.search);
+
+      function esc(s) {
+        return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+          return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+        });
+      }
+      function storedReturn() { return sessionStorage.getItem("return_to") || ""; }
+      function rememberReturn(rt) {
+        // 白名单客户端也过一遍（服务端 Kratos 在 flow 发起时还会再拒一次）
+        if (rt && ALLOWED_RETURN.some(function (a) { return rt === a || rt.indexOf(a) === 0; })) {
+          sessionStorage.setItem("return_to", rt);
+        }
+      }
+      function go(type) {
+        const back = storedReturn();
+        location.href = "/self-service/" + type + "/browser" +
+          (type === "login" && back ? "?return_to=" + encodeURIComponent(back) : "");
+      }
+      function landing() {
+        const mode = params.get("mode");
+        if (mode === "registration") { go("registration"); return; }
+        const back = storedReturn();
+        app.innerHTML =
+          "<h1>公司统一登录</h1>" +
+          "<p class='muted'>各业务群共用这一个登录页；" +
+          (back ? "登录后回到 <b>" + esc(back) + "</b>" : "登录后进入默认门户") + "。</p>" +
+          "<button class='btn' id='b1'>登录</button>" +
+          "<button class='btn ghost' id='b2'>注册新账号</button>";
+        document.getElementById("b1").onclick = function () { go("login"); };
+        document.getElementById("b2").onclick = function () { go("registration"); };
+      }
+      async function loadFlow(type, id) {
+        const r = await fetch("/self-service/" + type + "/flows?id=" + encodeURIComponent(id), {
+          headers: { Accept: "application/json" }, credentials: "same-origin"
+        });
+        if (!r.ok) return null;
+        return r.json();
+      }
+      function renderFlow(flow, type) {
+        const titles = { login: "登录", registration: "注册", recovery: "找回账号", verification: "验证邮箱", settings: "账户设置" };
+        const msgs = (flow.ui.messages || []).map(function (m) {
+          return "<div class='msg " + esc(m.type || "error") + "'>" + esc(m.text) + "</div>";
+        }).join("");
+        let fields = "", buttons = "";
+        const providers = [];
+        let csrf = "";
+        (flow.ui.nodes || []).forEach(function (n) {
+          const a = n.attributes || {};
+          if (a.name === "csrf_token") csrf = a.value || "";
+          if (a.name === "provider") { providers.push(n); return; }  // 三方按钮：循环后单独成表单
+          const label = (n.meta && n.meta.label && n.meta.label.text) || a.name || "";
+          const nodeMsgs = (n.messages || []).map(function (m) { return "<div class='node-msg'>" + esc(m.text) + "</div>"; }).join("");
+          if (a.type === "hidden") {
+            fields += "<input type='hidden' name='" + esc(a.name) + "' value='" + esc(a.value || "") + "'>";
+          } else if (a.type === "submit") {
+            buttons += "<button type='submit' name='" + esc(a.name) + "' value='" + esc(a.value || "") + "'>" + esc(label || "提交") + "</button>";
+          } else if (a.type === "password") {
+            fields += "<label>" + esc(label) + "<input type='password' name='" + esc(a.name) +
+              "' autocomplete='" + (a.name === "password" ? "current-password" : "new-password") + "' required></label>" + nodeMsgs;
+          } else {
+            fields += "<label>" + esc(label) + "<input type='" + (a.type === "email" ? "email" : "text") +
+              "' name='" + esc(a.name) + "' value='" + esc(a.value || "") + "' required></label>" + nodeMsgs;
+          }
+        });
+        const alt = type === "login"
+          ? "<div class='switch'>还没有账号？<a href='/?mode=registration'>注册</a></div>"
+          : "<div class='switch'>已有账号？<a href='/'>返回登录</a></div>";
+        // 三方登录按钮：独立小表单 + 原生提交。Kratos 对 provider 提交回的是
+        // 302 到 IdP（跨站），fetch 跟不了重定向链——必须让浏览器自己走。
+        let providerForms = "";
+        providers.forEach(function (n) {
+          const a = n.attributes || {};
+          const plabel = (n.meta && n.meta.label && n.meta.label.text) || ("使用 " + (a.value || "IdP") + " 登录");
+          providerForms += "<form class='oidc' method='post' action='" + esc(flow.ui.action) + "'>" +
+            "<input type='hidden' name='csrf_token' value='" + esc(csrf) + "'>" +
+            "<button type='submit' name='provider' value='" + esc(a.value || "") + "'>" +
+            esc(plabel) + "</button></form>";
+        });
+        app.innerHTML = "<h1>" + esc(titles[type] || type) + "</h1>" + msgs +
+          "<form id='f' action='" + esc(flow.ui.action) + "' method='" + esc(flow.ui.method || "POST") + "'>" +
+          fields + buttons + "</form>" + providerForms + alt;
+        document.getElementById("f").addEventListener("submit", async function (e) {
+          e.preventDefault();
+          const body = new URLSearchParams(new FormData(e.target));
+          const resp = await fetch(flow.ui.action, {
+            method: flow.ui.method || "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+            body: body, credentials: "same-origin"
+          });
+          let data = null;
+          try { data = await resp.json(); } catch (err) { /* 非 JSON 响应走下面兜底 */ }
+          if (resp.ok) {                                  // 成功：cookie 已下发，JS 执行回跳
+            location.href = storedReturn() || DEFAULT_RETURN;
+            return;
+          }
+          if (data && data.ui) { renderFlow(data, type); return; }   // 错误：Kratos 回传新节点（csrf 可能轮换）
+          const m = data && data.messages && data.messages[0];
+          app.insertAdjacentHTML("beforeend",
+            "<div class='msg error'>" + esc(m ? m.text : "请求失败（HTTP " + resp.status + "）") + "</div>");
+        });
+      }
+      async function start() {
+        const rt = params.get("return_to");
+        if (rt) rememberReturn(rt);
+        const id = params.get("flow");
+        if (!id) {
+          // OAuth2 登录挑战回跳（hydra-login-consent 重定向过来带 auto=1）——
+          // 存好 return_to 后直接发起 login flow，不落 landing 让用户多点一下
+          if (params.get("auto") === "1" && storedReturn()) { go("login"); return; }
+          landing(); return;
+        }
+        for (const t of ["login", "registration", "recovery", "verification", "settings"]) {
+          const f = await loadFlow(t, id);
+          if (f) { renderFlow(f, t); return; }
+        }
+        app.innerHTML = "<h1>链接无效或已过期</h1><div class='switch'><a href='/'>返回登录</a></div>";
+      }
+      start();
+    </script>
+  </body>
+  </html>
+{{- end -}}
+{{- if .Values.portal.enabled }}
+---
+# ConfigMap：nginx.conf + 登录页
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: portal-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "iam.labels" (dict "root" . "name" "portal") | nindent 4 }}
+data:
+{{ include "portal.files" . | indent 2 }}
+---
+# Deployment：单副本（身份面教学栈，HPA 挂账）
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: portal
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: portal
+    {{- include "iam.labels" (dict "root" . "name" "portal") | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: portal
+  template:
+    metadata:
+      labels:
+        app: portal
+      annotations:
+        checksum/files: {{ include "portal.files" . | sha256sum | quote }}
+    spec:
+      containers:
+        - name: nginx
+          image: {{ .Values.portal.image.repository }}:{{ .Values.portal.image.tag }}
+          imagePullPolicy: {{ .Values.portal.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 80
+              protocol: TCP
+          volumeMounts:
+            - name: config
+              mountPath: /etc/nginx/nginx.conf
+              subPath: nginx.conf
+            - name: config
+              mountPath: /usr/share/nginx/html/auth/index.html
+              subPath: auth.html
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 80
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 80
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.portal.resources | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: portal-config
+---
+# Service：网关 auth 路由的后端
+apiVersion: v1
+kind: Service
+metadata:
+  name: portal
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: portal
+    {{- include "iam.labels" (dict "root" . "name" "portal") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app: portal
+  ports:
+    - name: http
+      port: 80
+      targetPort: 80
+      protocol: TCP
+{{- end }}

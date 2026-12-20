@@ -1,0 +1,8 @@
+apiVersion: v2
+name: iam
+description: >
+  Day 25 · 公司级身份面（Kratos / Hydra / 登录桥 / Mock IdP / 统一登录页）
+  ——自 charts/bookstore 拆出的独立 release，部署在 corp 集群 iam 命名空间，见 docs/day25/
+type: application
+version: 0.25.0
+appVersion: "1.0.0"

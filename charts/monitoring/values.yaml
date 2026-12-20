@@ -69,7 +69,7 @@ grafana:
   adminUser: admin
   adminPassword: admin          # 教学环境；生产走 Secret（Day 14 Vault 线）
   # Grafana 经 Gateway 暴露时的根地址（bookstore chart 的 grafana-route 用同名 hostname）
-  rootUrl: "http://grafana.bookstore.local"
+  rootUrl: "http://grafana.bookstore.corp.local"
 
 # Gateway 跨命名空间放行：允许 bookstore 命名空间的 HTTPRoute 引用本栈 Service
 # （ReferenceGrant 必须建在"被引用资源"所在的命名空间 = monitoring）

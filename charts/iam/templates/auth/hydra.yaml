@@ -22,7 +22,7 @@ metadata:
   name: hydra-config
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "bookstore.labels" (dict "root" . "name" "hydra") | nindent 4 }}
+    {{- include "iam.labels" (dict "root" . "name" "hydra") | nindent 4 }}
 data:
   {{- range $key, $value := .Values.hydra.config }}
   {{ $key }}: {{ $value | quote }}
@@ -42,7 +42,7 @@ metadata:
   name: hydra-secret
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "bookstore.labels" (dict "root" . "name" "hydra") | nindent 4 }}
+    {{- include "iam.labels" (dict "root" . "name" "hydra") | nindent 4 }}
 type: Opaque
 stringData:
   {{- range $key, $value := .Values.hydra.secret }}
@@ -57,7 +57,7 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     app: hydra
-    {{- include "bookstore.labels" (dict "root" . "name" "hydra") | nindent 4 }}
+    {{- include "iam.labels" (dict "root" . "name" "hydra") | nindent 4 }}
 spec:
   replicas: {{ .Values.hydra.replicaCount }}
   selector:
@@ -68,7 +68,7 @@ spec:
       labels:
         app: hydra
       annotations:
-        {{- include "bookstore.checksums" (dict "config" .Values.hydra.config "secret" .Values.hydra.secret) | nindent 8 }}
+        {{- include "iam.checksums" (dict "config" .Values.hydra.config "secret" .Values.hydra.secret) | nindent 8 }}
         # 文件类配置不进 values，单独算哈希：改 files/auth/hydra/* → 滚动更新
         checksum/files: {{ list
             (.Files.Get "files/auth/hydra/hydra.yml")
@@ -156,7 +156,7 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     app: hydra
-    {{- include "bookstore.labels" (dict "root" . "name" "hydra") | nindent 4 }}
+    {{- include "iam.labels" (dict "root" . "name" "hydra") | nindent 4 }}
 spec:
   type: ClusterIP
   selector:

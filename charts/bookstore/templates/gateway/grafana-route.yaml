@@ -1,4 +1,4 @@
-# Day 20: Grafana 走 Gateway 暴露（grafana.bookstore.local）
+# Day 20: Grafana 走 Gateway 暴露（grafana.bookstore.corp.local）
 # 跨命名空间 backendRef：HTTPRoute 在 bookstore（与 Gateway 同 ns，Day 17 约定），
 # grafana Service 在 monitoring——必须由 monitoring 侧的 ReferenceGrant 放行
 # （charts/monitoring/templates/gateway/referencegrant.yaml，Grant 建在被引用资源的 ns）。
@@ -15,7 +15,7 @@ spec:
   parentRefs:
     - name: {{ .Values.gateway.name }}
   hostnames:
-    - grafana.{{ .Values.domain }}
+    - grafana.{{ .Values.businessDomain }}
   rules:
     - matches:
         - path:

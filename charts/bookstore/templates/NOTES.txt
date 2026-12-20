@@ -5,8 +5,8 @@ Day 19 · Helm release {{ .Release.Name }} 已就绪（namespace: {{ .Release.Na
   task k8s-test                     # Gateway + 健康检查 + HPA/NP 冒烟
 
 入口测试:
-  curl -H 'Host: order.{{ .Values.domain }}' http://localhost/health
-  curl -H 'Host: admin.{{ .Values.domain }}' http://localhost/health
+  curl -H 'Host: order.{{ .Values.businessDomain }}' http://localhost/health
+  curl -H 'Host: admin.{{ .Values.businessDomain }}' http://localhost/health
 
 改参数重发布（先看差异再上）:
   helm template {{ .Release.Name }} charts/bookstore -n {{ .Release.Namespace }} | less

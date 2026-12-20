@@ -18,6 +18,9 @@
         "handler": "cookie_session"
       },
       {
+        "handler": "jwt"
+      },
+      {
         "handler": "bearer_token"
       }
     ],
@@ -75,6 +78,9 @@
         "handler": "cookie_session"
       },
       {
+        "handler": "jwt"
+      },
+      {
         "handler": "bearer_token"
       }
     ],
@@ -105,6 +111,9 @@
     "authenticators": [
       {
         "handler": "cookie_session"
+      },
+      {
+        "handler": "jwt"
       },
       {
         "handler": "bearer_token"

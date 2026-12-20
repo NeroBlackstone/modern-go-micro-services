@@ -1,0 +1,179 @@
+# ============================================================
+# Day 25 · charts/iam/values.yaml —— 公司级身份面的参数源
+# ------------------------------------------------------------
+# 与 charts/bookstore 的分工（docs/day25/02-architecture.md）：
+#   iam     → corp 集群（身份/认证：kratos、hydra、登录桥、mock-idp、登录页）
+#   bookstore → shop 集群（业务群：order/admin/book、keto/oathkeeper/webhook、门户）
+# 收录原则与 Day 19 相同：进 values 的是环境间会不同的，留模板的是稳定实现细节。
+# ============================================================
+
+# 公司父域：登录页、cookie Domain、全部同源义务都钉着它。
+# 层级：auth./idp.corp.local（身份面）与 order./admin.bookstore.corp.local
+# （业务群）同属 corp.local 站点——Domain=corp.local 的会话 cookie 能被
+# 业务群子域带走，这就是两级模型在浏览器侧的兑现点。
+companyDomain: corp.local
+
+# 业务群门户清单（登录页 return_to 客户端预检用——身份面知道有哪些
+# "信赖方"是合理分工；服务端权威仍是 kratos.yml 的 allowed_return_urls，
+# 两层对表。改业务群域名时这里与 kratos.yml 都要同步）
+businessPortals:
+  - "http://order.bookstore.corp.local/"
+  - "http://admin.bookstore.corp.local/"
+
+# ---- 跨集群边界（Day 25）----
+# 跨集群流量统一经宿主 edge 中转（docker 的 raw PREROUTING 反欺骗规则
+# 会丢"直接打对端容器 IP"的包——实测踩过），路径：
+#   pod → 本桥网关 IP:80（= 宿主 edge）→ edge 按 Host 分流到对端集群
+# edgeCIDR = 本集群桥的网关 IP/32（宿主 edge 的监听地址），
+# 由 scripts/k8s-deploy.sh 探测后 --set 注入（环境动态值，不进默认值）。
+# 当前唯一用途：kratos 注册钩子 → internal.bookstore.corp.local。
+crossCluster:
+  edgeCIDR: ""
+
+# ---- 网络策略（Day 18/23 语义原样，拆到身份面命名空间）----
+networkPolicies:
+  enabled: true
+  hostCIDRs:
+    - 10.42.0.0/16         # Pod 网段（k3s 默认，两集群一致）
+    - 172.19.0.0/16        # k3d 节点网段（kubelet 探针实际源 IP）
+
+# ---- Gateway API 入口（corp 集群自有网关，Day 25 两集群各一个）----
+gateway:
+  enabled: true
+  name: iam-gateway
+  className: cilium
+  port: 80
+
+# ---- 统一登录页（auth.corp.local，纯静态 SPA）----
+# Day 24 三门户拆分的一半：auth 页随身份面走，order/admin 页留在业务群。
+portal:
+  enabled: true
+  image:
+    repository: nginx
+    tag: alpine
+    pullPolicy: IfNotPresent   # 镜像导入到 corp 集群（k8s-deploy.sh）
+  resources:
+    requests: { cpu: 10m, memory: 16Mi }
+    limits:   { cpu: 100m, memory: 64Mi }
+
+# ============================================================
+# 身份数据面（Day 25：随身份面迁入 corp 集群）
+# ============================================================
+postgresKratos:
+  enabled: true
+  image:
+    repository: postgres
+    tag: "18-alpine"
+    pullPolicy: IfNotPresent
+  storage: { size: 1Gi }
+  resources:
+    requests: { cpu: 500m, memory: 512Mi }
+    limits:   { cpu: 500m, memory: 512Mi }
+  config:
+    POSTGRES_DB: "kratos"
+    POSTGRES_USER: "kratos"
+  secret:
+    POSTGRES_PASSWORD: "kratos_secret"   # 必须与 kratos.secret.DSN 里的密码一致
+
+postgresHydra:
+  enabled: true
+  image:
+    repository: postgres
+    tag: "18-alpine"
+    pullPolicy: IfNotPresent
+  storage: { size: 1Gi }
+  resources:
+    requests: { cpu: 500m, memory: 512Mi }
+    limits:   { cpu: 500m, memory: 512Mi }
+  config:
+    POSTGRES_DB: "hydra"
+    POSTGRES_USER: "hydra"
+  secret:
+    POSTGRES_PASSWORD: "hydra_secret"    # 必须与 hydra.secret.DSN 里的密码一致
+
+# ============================================================
+# 身份服务（Day 25：自 charts/bookstore 拆入）
+# ============================================================
+kratos:
+  enabled: true
+  replicaCount: 1          # 身份服务单副本：教学集群够用，HPA 挂账
+  image:
+    repository: oryd/kratos
+    tag: v26.2.0
+    pullPolicy: IfNotPresent
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits:   { cpu: 500m, memory: 256Mi }
+  config: {}               # 静态配置全在 files/auth/kratos（DSN 走 secret）
+  secret:
+    # DSN 与 configs/kratos/kratos.yml 里的 dsn 同值（env 覆盖文件，两处需一致）
+    DSN: "postgres://kratos:kratos_secret@postgres-kratos:5432/kratos?sslmode=disable"
+
+# ---- Day 24: Hydra OAuth2/OIDC（Day 25 随身份面迁入 corp 集群）----
+hydra:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: oryd/hydra
+    tag: v26.2.0
+    pullPolicy: IfNotPresent
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits:   { cpu: 500m, memory: 256Mi }
+  config:
+    # env 覆盖文件里的 URL（文件保持与 configs/hydra/hydra.yml 逐字节同源）。
+    # Day 25 全部钉到公司父域下的 auth 子域（浏览器可达性 = 经 edge 分流）。
+    URLS_SELF_ISSUER: "http://auth.corp.local"
+    URLS_LOGIN: "http://auth.corp.local/oauth2-ui/login"
+    URLS_CONSENT: "http://auth.corp.local/oauth2-ui/consent"
+    URLS_LOGOUT: "http://auth.corp.local/oauth2-ui/logout"
+    URLS_DEVICE_VERIFICATION: "http://auth.corp.local/oauth2-ui/device"
+    URLS_DEVICE_SUCCESS: "http://auth.corp.local/oauth2-ui/device/done"
+    # Day 26: access token 策略 → JWT——桌面/CLI 的 Authorization: Bearer 要
+    # 能被 shop 侧 oathkeeper 的 jwt 认证器本地验签（读 hydra JWKS）。
+    # 真实键名是 strategies.access_token（day11 文档里写的
+    # oauth2.access_token_strategy 是错的——无效值静默回落 opaque，
+    # 实测踩过：默认发的是 ory_ac_ 不透明票，两段，过不了 jwt 认证器）。
+    STRATEGIES_ACCESS_TOKEN: "jwt"
+  secret:
+    # DSN 与 configs/hydra/hydra.yml 里的 dsn 同值（env 覆盖文件，两处需一致）
+    DSN: "postgres://hydra:hydra_secret@postgres-hydra:5432/hydra?sslmode=disable"
+
+hydraLoginConsent:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: bookstore-hydra-login-consent  # k8s-deploy.sh --target hydra-login-consent
+    tag: latest
+    pullPolicy: Never
+  resources:
+    requests: { cpu: 50m, memory: 32Mi }
+    limits:   { cpu: 200m, memory: 64Mi }
+  config:
+    HYDRA_ADMIN_URL: "http://hydra:4445"      # 同集群短名：4445 永不出网关
+    KRATOS_PUBLIC_URL: "http://kratos:4433"   # 同集群短名：查会话
+    SERVER_PORT: "3001"
+    LOGIN_CONSENT_PUBLIC_URL: "http://auth.corp.local/oauth2-ui"
+    KRATOS_UI_URL: "http://auth.corp.local"
+
+# ---- Day 24 追加: Mock OIDC IdP（Day 25 随身份面迁入 corp 集群）----
+mockIdp:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: bookstore-mock-idp
+    tag: latest
+    pullPolicy: Never
+  resources:
+    requests: { cpu: 10m, memory: 16Mi }
+    limits:   { cpu: 100m, memory: 64Mi }
+  config:
+    # issuer 走集群内地址：discovery / id_token 校验是 Kratos 服务端发起
+    ISSUER: "http://mock-idp:8080"
+    # discovery 里 authorization_endpoint 的前缀：浏览器跳的，必须是 idp 域
+    PUBLIC_BASE_URL: "http://idp.corp.local"
+    CLIENT_ID: "mock-idp-client"
+    CLIENT_SECRET: "mock-idp-secret"
+    # Kratos 回调（serve.public.base_url + /self-service/methods/oidc/callback/mock）
+    ALLOWED_REDIRECT_URI: "http://auth.corp.local/self-service/methods/oidc/callback/mock"
+    PORT: "8080"

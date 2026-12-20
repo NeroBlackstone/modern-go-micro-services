@@ -34,10 +34,10 @@ import (
 
 var (
 	issuer             = env("ISSUER", "http://mock-idp:8080")
-	publicBaseURL      = env("PUBLIC_BASE_URL", "http://idp.bookstore.local")
+	publicBaseURL      = env("PUBLIC_BASE_URL", "http://idp.corp.local")
 	clientID           = env("CLIENT_ID", "mock-idp-client")
 	clientSecret       = env("CLIENT_SECRET", "mock-idp-secret")
-	allowedRedirectURI = env("ALLOWED_REDIRECT_URI", "http://auth.bookstore.local/self-service/methods/oidc/callback/mock")
+	allowedRedirectURI = env("ALLOWED_REDIRECT_URI", "http://auth.corp.local/self-service/methods/oidc/callback/mock")
 	port               = env("PORT", "8080")
 
 	privKey *rsa.PrivateKey

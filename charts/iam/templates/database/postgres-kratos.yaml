@@ -9,7 +9,7 @@ metadata:
   name: postgres-kratos-config
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "bookstore.labels" (dict "root" . "name" "postgres-kratos") | nindent 4 }}
+    {{- include "iam.labels" (dict "root" . "name" "postgres-kratos") | nindent 4 }}
 data:
   {{- range $key, $value := .Values.postgresKratos.config }}
   {{ $key }}: {{ $value | quote }}
@@ -22,7 +22,7 @@ metadata:
   name: postgres-kratos-secret
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "bookstore.labels" (dict "root" . "name" "postgres-kratos") | nindent 4 }}
+    {{- include "iam.labels" (dict "root" . "name" "postgres-kratos") | nindent 4 }}
 type: Opaque
 stringData:
   {{- range $key, $value := .Values.postgresKratos.secret }}
@@ -36,7 +36,7 @@ metadata:
   name: postgres-kratos-data
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "bookstore.labels" (dict "root" . "name" "postgres-kratos") | nindent 4 }}
+    {{- include "iam.labels" (dict "root" . "name" "postgres-kratos") | nindent 4 }}
   annotations:
     helm.sh/resource-policy: keep
 spec:
@@ -54,7 +54,7 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     app: postgres-kratos
-    {{- include "bookstore.labels" (dict "root" . "name" "postgres-kratos") | nindent 4 }}
+    {{- include "iam.labels" (dict "root" . "name" "postgres-kratos") | nindent 4 }}
 spec:
   replicas: 1
   selector:
@@ -124,7 +124,7 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     app: postgres-kratos
-    {{- include "bookstore.labels" (dict "root" . "name" "postgres-kratos") | nindent 4 }}
+    {{- include "iam.labels" (dict "root" . "name" "postgres-kratos") | nindent 4 }}
 spec:
   type: ClusterIP
   selector:

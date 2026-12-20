@@ -4,7 +4,7 @@
 # 代码 cmd/mock-idp，Dockerfile target mock-idp，k8s-deploy.sh 构建导入。
 #
 # 流量关系（谁打它）：
-#   浏览器     → idp.bookstore.local（网关 HTTPRoute + CNP，authorize 登录表单）
+#   浏览器     → idp.corp.local（网关 HTTPRoute + CNP，authorize 登录表单）
 #   Kratos     → mock-idp:8080（egress NP + mesh NP：discovery/jwks/token）
 #   它自己     → 零出站（不回调任何服务，回跳全靠浏览器 302）
 {{- if .Values.mockIdp.enabled }}
@@ -16,7 +16,7 @@ metadata:
   name: mock-idp-config
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "bookstore.labels" (dict "root" . "name" "mock-idp") | nindent 4 }}
+    {{- include "iam.labels" (dict "root" . "name" "mock-idp") | nindent 4 }}
 data:
   {{- range $key, $value := .Values.mockIdp.config }}
   {{ $key }}: {{ $value | quote }}
@@ -30,7 +30,7 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     app: mock-idp
-    {{- include "bookstore.labels" (dict "root" . "name" "mock-idp") | nindent 4 }}
+    {{- include "iam.labels" (dict "root" . "name" "mock-idp") | nindent 4 }}
 spec:
   replicas: {{ .Values.mockIdp.replicaCount }}
   selector:
@@ -40,9 +40,9 @@ spec:
     metadata:
       labels:
         app: mock-idp
-        {{- include "bookstore.labels" (dict "root" . "name" "mock-idp") | nindent 8 }}
+        {{- include "iam.labels" (dict "root" . "name" "mock-idp") | nindent 8 }}
       annotations:
-        {{- include "bookstore.checksums" (dict "config" .Values.mockIdp.config "secret" dict) | nindent 8 }}
+        {{- include "iam.checksums" (dict "config" .Values.mockIdp.config "secret" dict) | nindent 8 }}
     spec:
       containers:
         - name: mock-idp
@@ -83,7 +83,7 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     app: mock-idp
-    {{- include "bookstore.labels" (dict "root" . "name" "mock-idp") | nindent 4 }}
+    {{- include "iam.labels" (dict "root" . "name" "mock-idp") | nindent 4 }}
 spec:
   type: ClusterIP
   selector:

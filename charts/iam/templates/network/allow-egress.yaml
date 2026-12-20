@@ -1,0 +1,143 @@
+# 身份面出站白名单（Day 25 自 bookstore allow-egress.yaml 拆入）
+# 聚合方式不变：按发起端聚、只做 L4 端口白名单、DNS 单独成条。
+#
+# 出站矩阵（身份面）：
+#   kratos              → postgres-kratos:5432, mock-idp:8080,
+#                         shop 集群入口:80（注册钩子 → webhook，跨集群）
+#   hydra               → postgres-hydra:5432（login/consent 是浏览器重定向，零调用）
+#   hydra-login-consent → hydra:4445（accept challenge）、kratos:4433（whoami）
+#   postgres×2          → 零出站（存储被攻陷也无处可去，Day 23 最硬的一句话）
+#   mock-idp            → 零出站（内存态协议道具，无任何外呼）
+#   上述除存储/mock-idp 外 → kube-dns:53（跨集群主机名解析也走这里）
+{{- if .Values.networkPolicies.enabled }}
+---
+# DNS 出站（共享条）——含跨集群主机名 internal.bookstore.corp.local 的解析
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "iam.labels" (dict "root" . "name" "iam") | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values:
+          - kratos
+          - hydra
+          - hydra-login-consent
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+# kratos 出站（注册后钩子 → webhook 跨集群；DSN → postgres-kratos；RP → mock-idp）
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-kratos-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "iam.labels" (dict "root" . "name" "kratos") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: kratos
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres-kratos
+      ports:
+        - protocol: TCP
+          port: 5432
+{{- if .Values.mockIdp.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: mock-idp
+      ports:
+        - protocol: TCP
+          port: 8080
+{{- end }}
+{{- if .Values.crossCluster.edgeCIDR }}
+    # Day 25 跨集群边界：注册钩子 → shop 集群的 webhook，经宿主 edge 中转
+    # （目的地 = 本桥网关 IP:80，edge 按 Host internal.bookstore.corp.local
+    # 分流到 shop——直接打对端容器 IP 会被 docker 反欺骗规则丢，实测踩过）。
+    # 这条是"身份面发起、业务面落账"的唯一出站（Group:users 是业务事实）。
+    - to:
+        - ipBlock:
+            cidr: {{ .Values.crossCluster.edgeCIDR }}
+      ports:
+        - protocol: TCP
+          port: 80
+{{- end }}
+---
+# hydra 出站（DSN 一条；urls.* 只进 Location 头，服务端零外呼）
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-hydra-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "iam.labels" (dict "root" . "name" "hydra") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: hydra
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres-hydra
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+# 桥出站（accept challenge → 4445、会话校验 → whoami，仅有的两条）
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-hydra-login-consent-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "iam.labels" (dict "root" . "name" "hydra-login-consent") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: hydra-login-consent
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: hydra
+      ports:
+        - protocol: TCP
+          port: 4445
+    - to:
+        - podSelector:
+            matchLabels:
+              app: kratos
+      ports:
+        - protocol: TCP
+          port: 4433
+{{- end }}

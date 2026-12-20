@@ -14,16 +14,13 @@
 #   book-service    → postgres-book:5432, redis:6379, otelcol:4318
 #   admin-service   → postgres-order:5432, otelcol:4318
 #   oathkeeper      → order:8080, admin:8084（L7 判决仍在接收端，见下）,
-#                     kratos:4433, keto:4466
-#   kratos          → webhook:8080, postgres-kratos:5432
+#                     keto:4466, corp 集群入口:80（whoami 跨集群，Day 25）
 #   keto + keto-init→ postgres-keto:5432, keto:4467（init 只用 4467）
 #   webhook         → keto:4467
-#   hydra           → postgres-hydra:5432（Day 24；login/consent 是浏览器
-#                     重定向，hydra 服务端零调用）
-#   hydra-login-consent → hydra:4445（accept challenge）、kratos:4433（whoami）
 #   rabbitmq        → 仅 DNS（单节点无对端，erlang 需名字解析）
-#   postgres×5/redis→ 零出站——default-deny-egress 全断，不给任何 allow 条目
+#   postgres×4/redis→ 零出站——default-deny-egress 全断，不给任何 allow 条目
 #                     （存储层被攻陷也无处可去，Day 23 最硬的一句话）
+#   Day 25 迁出：kratos/hydra/登录桥/mock-idp → charts/iam（corp 集群）
 #   上述除存储外全员 → kube-dns:53（allow-dns-egress 按 label 集中放行）
 #
 # 设计要点：
@@ -55,12 +52,9 @@ spec:
           - book-service
           - admin-service
           - oathkeeper
-          - kratos
           - keto
           - keto-init
           - webhook
-          - hydra
-          - hydra-login-consent
           - rabbitmq
   policyTypes:
     - Egress
@@ -205,7 +199,7 @@ spec:
         - protocol: TCP
           port: 4318
 ---
-# oathkeeper 出站（认证链发起端：whoami → kratos、Check → keto、反代 → apps）
+# oathkeeper 出站（认证链发起端：whoami 跨集群 → corp 入口、Check → keto、反代 → apps）
 # 只做 L4 端口：oathkeeper→order/admin 的方法/路径判决在接收端
 # （l7-oathkeeper-to-order/admin），两边各判一半，叠加无交集
 apiVersion: networking.k8s.io/v1
@@ -236,13 +230,17 @@ spec:
       ports:
         - protocol: TCP
           port: 8084
+{{- if .Values.crossCluster.edgeCIDR }}
+    # Day 25 跨集群热路径：whoami → corp 集群（auth.corp.local 经 CoreDNS
+    # 解析到本桥网关 IP，宿主 edge 中转到 corp 入口）。每个业务请求多一跳
+    # 真实网络——代价可见才有资格谈优化（会话缓存/JWT 本地验签，docs/day25/02）。
     - to:
-        - podSelector:
-            matchLabels:
-              app: kratos
+        - ipBlock:
+            cidr: {{ .Values.crossCluster.edgeCIDR }}
       ports:
         - protocol: TCP
-          port: 4433        # sessions/whoami
+          port: 80
+{{- end }}
     - to:
         - podSelector:
             matchLabels:
@@ -250,47 +248,6 @@ spec:
       ports:
         - protocol: TCP
           port: 4466        # Check API（读）
----
-# kratos 出站（注册后钩子 → webhook；DSN → postgres-kratos）
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: allow-kratos-egress
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "bookstore.labels" (dict "root" . "name" "kratos") | nindent 4 }}
-spec:
-  podSelector:
-    matchLabels:
-      app: kratos
-  policyTypes:
-    - Egress
-  egress:
-    - to:
-        - podSelector:
-            matchLabels:
-              app: webhook
-      ports:
-        - protocol: TCP
-          port: 8080
-    - to:
-        - podSelector:
-            matchLabels:
-              app: postgres-kratos
-      ports:
-        - protocol: TCP
-          port: 5432
-{{- if .Values.mockIdp.enabled }}
-    # Day 24 三方登录: RP 出站——discovery/jwks 拉取 + code 换 token，
-    # 全是 Kratos 服务端直连 mock-idp:8080（入站侧见 allow-mesh 同名配对）
-    - to:
-        - podSelector:
-            matchLabels:
-              app: mock-idp
-      ports:
-        - protocol: TCP
-          port: 8080
-{{- end }}
 ---
 # keto + keto-init 出站（Helm hook Job 与本体共用一张单——两个角色
 # 都只对 keto/postgres-keto 有出站，规则并集写在一起）
@@ -350,58 +307,4 @@ spec:
         - protocol: TCP
           port: 4467
 ---
-# hydra 出站（Day 24：DSN → postgres-hydra；login/consent/logout 是浏览器
-# 重定向——urls.* 只进 Location 头，服务端不发起连接，零放行）
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: allow-hydra-egress
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "bookstore.labels" (dict "root" . "name" "hydra") | nindent 4 }}
-spec:
-  podSelector:
-    matchLabels:
-      app: hydra
-  policyTypes:
-    - Egress
-  egress:
-    - to:
-        - podSelector:
-            matchLabels:
-              app: postgres-hydra
-      ports:
-        - protocol: TCP
-          port: 5432
----
-# hydra-login-consent 出站（Day 24：accept challenge 走集群内管理 API、
-# 会话校验转发 cookie 给 kratos whoami——4445 永不出网关，这两条是它仅有的出站）
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: allow-hydra-login-consent-egress
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "bookstore.labels" (dict "root" . "name" "hydra-login-consent") | nindent 4 }}
-spec:
-  podSelector:
-    matchLabels:
-      app: hydra-login-consent
-  policyTypes:
-    - Egress
-  egress:
-    - to:
-        - podSelector:
-            matchLabels:
-              app: hydra
-      ports:
-        - protocol: TCP
-          port: 4445        # admin API（challenge get/accept）
-    - to:
-        - podSelector:
-            matchLabels:
-              app: kratos
-      ports:
-        - protocol: TCP
-          port: 4433        # sessions/whoami
 {{- end }}

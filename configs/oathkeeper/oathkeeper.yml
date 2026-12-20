@@ -30,7 +30,10 @@ authenticators:
   cookie_session:
     enabled: true
     config:
-      check_session_url: http://kratos:4433/sessions/whoami
+      # Day 25: whoami 跨集群——kratos 在 corp 集群，本配置在 shop 集群。
+      # auth.corp.local 由 shop CoreDNS 解析到 corp 入口（内网 split-horizon），
+      # 经 corp 网关进 kratos——每个业务请求多一跳真实网络（热路径代价，docs/day25/02）
+      check_session_url: http://auth.corp.local/sessions/whoami
       preserve_path: true
       subject_from: identity.id
       extra_from: identity.traits
@@ -40,10 +43,28 @@ authenticators:
   bearer_token:
     enabled: true
     config:
-      check_session_url: http://kratos:4433/sessions/whoami
+      # Day 25: whoami 跨集群——kratos 在 corp 集群，本配置在 shop 集群。
+      # auth.corp.local 由 shop CoreDNS 解析到 corp 入口（内网 split-horizon），
+      # 经 corp 网关进 kratos——每个业务请求多一跳真实网络（热路径代价，docs/day25/02）
+      check_session_url: http://auth.corp.local/sessions/whoami
       preserve_path: true
       subject_from: identity.id
       extra_from: identity.traits
+
+  # Day 26 同步：hydra AT 本地验签（桌面/CLI Bearer 通道），排序理由见
+  # charts 副本同款注释（jwt 必须在 bearer_token 之前）。
+  # Compose 侧注意：存档 hydra.yml 未设 strategies.access_token（红线只
+  # 同步 oathkeeper/rules 的 URL 语义，不复活 Compose 栈），hydra 默认发
+  # 不透明票——本认证器在 Compose 里暂时落空（fallthrough 到 bearer_token，
+  # 行为与同步前一致），语义对齐用。
+  jwt:
+    enabled: true
+    config:
+      jwks_urls:
+        - http://hydra:4444/.well-known/jwks.json
+      trusted_issuers:
+        - http://localhost:4444
+      scope_strategy: none
 
   noop:
     enabled: true

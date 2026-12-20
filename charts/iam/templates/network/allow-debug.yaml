@@ -1,0 +1,71 @@
+# 调试探针与 port-forward 通道（Day 25：身份面命名空间）
+# 两个来源要放行（Day 18 实测）：
+#   1. kubelet 健康检查：源身份 host——可被 ipBlock 匹配
+#   2. kubectl port-forward：kubelet 代发，同样走 host 身份
+# 网段从 .Values.networkPolicies.hostCIDRs 生成——环境相关，换集群只改 values。
+{{- if .Values.networkPolicies.enabled }}
+---
+# kubelet 探针 + port-forward → 身份栈
+# 4433/4434 注册登录与身份管理调试、3001 登录桥、4444/4445 Hydra、
+# 8080 mock-idp 健康检查
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-host-to-auth
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "iam.labels" (dict "root" . "name" "auth") | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values: [kratos, hydra, hydra-login-consent, mock-idp]
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        {{- range $cidr := .Values.networkPolicies.hostCIDRs }}
+        - ipBlock:
+            cidr: {{ $cidr }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: 4433
+        - protocol: TCP
+          port: 4434
+        - protocol: TCP
+          port: 3001
+        - protocol: TCP
+          port: 4444
+        - protocol: TCP
+          port: 4445
+        - protocol: TCP
+          port: 8080
+---
+# kubelet 探针 → 身份数据面（liveness tcpSocket）
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-host-to-datastores
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "iam.labels" (dict "root" . "name" "datastores") | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values: [postgres-kratos, postgres-hydra]
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        {{- range $cidr := .Values.networkPolicies.hostCIDRs }}
+        - ipBlock:
+            cidr: {{ $cidr }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: 5432
+{{- end }}
