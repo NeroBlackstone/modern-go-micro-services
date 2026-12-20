@@ -52,6 +52,15 @@ urls:
   logout: http://hydra-login-consent:3001/logout
   post_logout_redirect: http://localhost:8082/
 
+  # RFC 8628 Device Flow（Day 24 追加）：用户码确认页 / 成功页。
+  # 确认页必须服务端调 admin API（4445 不出网关）→ 落在登录桥上。
+  # 不配 verification 的后果是实测出来的：hydra 302 到自带 fallback 页，
+  # 报 "urls.device.verification is not set"，浏览器腿到此为止。
+  # K8s 侧由 values 的 URLS_DEVICE_* 覆盖成 auth 域（同 login/consent 先例）。
+  device:
+    verification: http://hydra-login-consent:3001/device
+    success: http://hydra-login-consent:3001/device/done
+
 # 系统密钥（用于加密，生产环境必须更改）
 secrets:
   system:

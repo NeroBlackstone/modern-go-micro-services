@@ -1,5 +1,6 @@
 [
   {
+    "client_id": "bookstore-web-client",
     "client_name": "bookstore-web-client",
     "grant_types": ["authorization_code", "refresh_token"],
     "response_types": ["code"],
@@ -7,6 +8,26 @@
     "token_endpoint_auth_method": "client_secret_basic",
     "redirect_uris": ["http://localhost:8082/callback"],
     "post_logout_redirect_uris": ["http://localhost:8082/"],
+    "audience": ["bookstore-api"]
+  },
+  {
+    "client_id": "bookstore-desktop-client",
+    "client_name": "bookstore-desktop-client",
+    "grant_types": ["authorization_code", "refresh_token"],
+    "response_types": ["code"],
+    "scope": "openid offline email profile",
+    "token_endpoint_auth_method": "none",
+    "redirect_uris": ["http://127.0.0.1:8082/callback"],
+    "post_logout_redirect_uris": ["http://127.0.0.1:8082/"],
+    "audience": ["bookstore-api"]
+  },
+  {
+    "client_id": "bookstore-cli-client",
+    "client_name": "bookstore-cli-client",
+    "grant_types": ["urn:ietf:params:oauth:grant-type:device_code", "refresh_token"],
+    "response_types": [],
+    "scope": "openid offline email profile",
+    "token_endpoint_auth_method": "none",
     "audience": ["bookstore-api"]
   }
 ]

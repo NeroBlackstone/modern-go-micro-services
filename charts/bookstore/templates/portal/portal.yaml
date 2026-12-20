@@ -1,0 +1,519 @@
+# Day 24: 双门户——用户端 + 管理员端 + auth 统一登录页（纯静态 SPA）
+#
+# 形态：一个 nginx 托管三页，nginx.conf 按 server_name（Host 头）分发；
+# 网关三条路由（order./admin. 的 Exact `/`、auth. 的 `/`）backendRef 共用
+# 同一个 portal 服务——三个域名一个 Pod，不为每页起一个 Deployment。
+#
+# 为什么是"纯静态"：登录/注册/whoami 逻辑全在浏览器端跑（Kratos 才是
+# 服务端），nginx 只发文件——门户没有服务端状态，也就没有第二个会话
+# 判决点（会话唯一判决者仍是 Oathkeeper→Kratos，Day 21 一处判决）。
+#
+# 页面里的三个 origin（order./admin./auth.bookstore.local）是写死的：
+# files/auth/kratos/kratos.yml 的 allowed_return_urls / ui_url 同样写死，
+# 改 domain 要三处同步（同源同步义务，见 rules.json.README 同款）。
+{{- define "portal.files" -}}
+nginx.conf: |
+  worker_processes 1;
+  events { worker_connections 1024; }
+  http {
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+    sendfile on;
+    # 三个 vhost：网关按 hostname 把 `/` 送进来，这里按 Host 再分一次
+    server {
+      listen 80;
+      server_name order.bookstore.local;
+      root /usr/share/nginx/html/user;
+      index index.html;
+      location / { try_files $uri $uri/ =404; }
+    }
+    server {
+      listen 80;
+      server_name admin.bookstore.local;
+      root /usr/share/nginx/html/console;
+      index index.html;
+      location / { try_files $uri $uri/ =404; }
+    }
+    server {
+      listen 80;
+      server_name auth.bookstore.local;
+      root /usr/share/nginx/html/auth;
+      index index.html;
+      location / { try_files $uri $uri/ =404; }
+    }
+    # default server：kubelet 探针打 Pod IP（Host=PodIP 落到这里）
+    server {
+      listen 80 default_server;
+      server_name _;
+      location = /health { return 200 "ok\n"; add_header Content-Type text/plain; }
+      location / { return 404; }
+    }
+  }
+user.html: |
+  <!doctype html>
+  <html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>书店 · 用户端</title>
+    <style>
+      * { box-sizing: border-box; }
+      body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; background: #f6f7f9; color: #1c2733; }
+      main { max-width: 760px; margin: 40px auto; padding: 0 20px; display: grid; gap: 16px; }
+      .card { background: #fff; border: 1px solid #e3e7ec; border-radius: 12px; padding: 24px 28px; }
+      .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+      h1 { font-size: 21px; margin: 0; } h2 { font-size: 15px; margin: 0 0 10px; }
+      .muted { color: #667085; font-size: 13.5px; line-height: 1.7; margin: 6px 0; }
+      .badge { display: inline-block; padding: 4px 12px; border-radius: 999px; font-size: 13px; white-space: nowrap; }
+      .badge.on { background: #dcfce7; color: #15803d; } .badge.off { background: #f1f5f9; color: #475569; }
+      a.btn, button { display: inline-block; padding: 8px 16px; border-radius: 8px; border: 1px solid #1d4ed8; background: #1d4ed8; color: #fff; font-size: 14px; cursor: pointer; text-decoration: none; }
+      a.btn.ghost { background: #fff; color: #1d4ed8; }
+      a { color: #1d4ed8; }
+      ul.api { padding-left: 18px; font-size: 14px; line-height: 2; margin: 8px 0 0; }
+      code { background: #f1f5f9; padding: 1px 6px; border-radius: 4px; font-size: 13px; }
+      .actions { display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="card row">
+        <div>
+          <h1>书店 · 用户端</h1>
+          <p class="muted">Day 24 双门户演示——与管理端共用一个 Kratos 登录</p>
+        </div>
+        <span id="badge" class="badge off">检测会话中…</span>
+      </div>
+
+      <div class="card" id="anon">
+        <h2>未登录</h2>
+        <p class="muted">登录/注册走 <code>auth.bookstore.local</code> 统一登录页；会话 cookie 由它下发、
+        <code>Domain=bookstore.local</code>，回来后本页及 order 侧 API 自动携带。</p>
+        <div class="actions">
+          <a class="btn" id="lnk-login">登录</a>
+          <a class="btn ghost" id="lnk-reg">注册新账号</a>
+        </div>
+      </div>
+
+      <div class="card" id="authed" hidden>
+        <h2>已登录</h2>
+        <p class="muted"><span id="who"></span><br>
+        会话来自 auth 子域的 <code>ory_kratos_session</code>（<code>Domain=bookstore.local</code>）——
+        这就是两个门户共用一次登录的全部秘密。</p>
+        <div class="actions">
+          <a class="btn ghost" id="lnk-logout">退出登录</a>
+          <a class="btn ghost" href="http://admin.bookstore.local/">去管理端看看</a>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>同源 API 试一试（本页域名就是 order API 域名）</h2>
+        <ul class="api">
+          <li><a href="/api/v1/reviews/book/1" target="_blank">GET /api/v1/reviews/book/1</a> —— 公开，无需会话</li>
+          <li><a href="/api/v1/orders" target="_blank">GET /api/v1/orders</a> —— 需会话；未登录 401</li>
+        </ul>
+      </div>
+    </main>
+    <script>
+      const AUTH = "http://auth.bookstore.local";
+      const SELF = "http://order.bookstore.local";
+      const badge = document.getElementById("badge");
+      document.getElementById("lnk-login").href  = AUTH + "/?return_to=" + encodeURIComponent(SELF);
+      document.getElementById("lnk-reg").href    = AUTH + "/?return_to=" + encodeURIComponent(SELF) + "&mode=registration";
+      // 登出是两步 token 流：logout/browser 只回 {logout_url, logout_token}，
+      // 必须再访问带 token 的 logout_url 才真正销会话（防 CSRF 登出）
+      document.getElementById("lnk-logout").addEventListener("click", function (e) {
+        e.preventDefault();
+        fetch(AUTH + "/self-service/logout/browser?return_to=" + encodeURIComponent(SELF), {
+          credentials: "include", headers: { Accept: "application/json" }
+        })
+          .then(function (r) { return r.json(); })
+          .then(function (d) { location.href = d.logout_url; })
+          .catch(function () { location.href = AUTH + "/?return_to=" + encodeURIComponent(SELF); });
+      });
+
+      fetch(AUTH + "/sessions/whoami", { credentials: "include", headers: { Accept: "application/json" } })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (s) {
+          if (s && s.active) {
+            const t = s.identity.traits || {};
+            badge.textContent = "已登录 · " + (t.email || t.username || s.identity.id.slice(0, 8));
+            badge.className = "badge on";
+            document.getElementById("who").textContent = (t.username || "") + " <" + (t.email || "") + ">";
+            document.getElementById("anon").hidden = true;
+            document.getElementById("authed").hidden = false;
+          } else {
+            badge.textContent = "未登录"; badge.className = "badge off";
+          }
+        })
+        .catch(function () { badge.textContent = "会话服务不可达"; badge.className = "badge off"; });
+    </script>
+  </body>
+  </html>
+console.html: |
+  <!doctype html>
+  <html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>书店 · 管理端</title>
+    <style>
+      * { box-sizing: border-box; }
+      body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; background: #f6f7f9; color: #1c2733; }
+      main { max-width: 760px; margin: 40px auto; padding: 0 20px; display: grid; gap: 16px; }
+      .card { background: #fff; border: 1px solid #e3e7ec; border-radius: 12px; padding: 24px 28px; }
+      .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+      h1 { font-size: 21px; margin: 0; } h2 { font-size: 15px; margin: 0 0 10px; }
+      .muted { color: #667085; font-size: 13.5px; line-height: 1.7; margin: 6px 0; }
+      .badge { display: inline-block; padding: 4px 12px; border-radius: 999px; font-size: 13px; white-space: nowrap; }
+      .badge.on { background: #dcfce7; color: #15803d; } .badge.off { background: #f1f5f9; color: #475569; }
+      .badge.warn { background: #fef3c7; color: #b45309; }
+      a.btn, button { display: inline-block; padding: 8px 16px; border-radius: 8px; border: 1px solid #1d4ed8; background: #1d4ed8; color: #fff; font-size: 14px; cursor: pointer; text-decoration: none; }
+      a.btn.ghost { background: #fff; color: #1d4ed8; }
+      a { color: #1d4ed8; }
+      ul.api { padding-left: 18px; font-size: 14px; line-height: 2; margin: 8px 0 0; }
+      code { background: #f1f5f9; padding: 1px 6px; border-radius: 4px; font-size: 13px; }
+      pre { background: #0f172a; color: #e2e8f0; padding: 14px 16px; border-radius: 8px; font-size: 13px; overflow-x: auto; margin: 10px 0 0; }
+      .actions { display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="card row">
+        <div>
+          <h1>书店 · 管理端</h1>
+          <p class="muted">Day 24 双门户演示——门禁在 Keto 角色，不在登录环节</p>
+        </div>
+        <span id="badge" class="badge off">检测会话中…</span>
+      </div>
+
+      <div class="card" id="anon">
+        <h2>未登录</h2>
+        <p class="muted">管理端与用户端走<b>同一个</b> Kratos 登录页与同一份会话 cookie——
+        能不能操作，取决于你的身份有没有 <code>Role:admin</code>，不取决于从哪个门进。</p>
+        <div class="actions">
+          <a class="btn" id="lnk-login">登录</a>
+          <a class="btn ghost" href="http://order.bookstore.local/">回用户端</a>
+        </div>
+      </div>
+
+      <div class="card" id="authed" hidden>
+        <h2>已登录</h2>
+        <p class="muted"><span id="who"></span></p>
+        <div class="actions">
+          <a class="btn ghost" id="lnk-logout">退出登录</a>
+          <a class="btn ghost" href="http://order.bookstore.local/">回用户端</a>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>管理操作（Oathkeeper admin 规则 + Keto managers 判决）</h2>
+        <p class="muted">同源 API：<code>admin.bookstore.local</code>。普通用户 403，管理员 200：</p>
+        <pre>curl -X PUT -H "Cookie: ory_kratos_session=..." \
+  -H "Content-Type: application/json" \
+  -d '{"status":"shipped"}' \
+  http://admin.bookstore.local/api/v1/admin/orders/&lt;id&gt;/status</pre>
+        <p class="muted">提权：把你的身份 ID 写进 Keto <code>Role:admin members</code>（命令见
+        docs/day24/04-testing-guide.md §三）——角色真源在 Keto，登录页管不着这件事。</p>
+      </div>
+
+      <div class="card">
+        <h2>同源 API</h2>
+        <ul class="api">
+          <li><a href="/health" target="_blank">GET /health</a> —— 健康检查（noop 规则）</li>
+          <li><code>GET /api/v1/orders</code> —— 走 Oathkeeper（会话 + Keto viewers）</li>
+        </ul>
+      </div>
+    </main>
+    <script>
+      const AUTH = "http://auth.bookstore.local";
+      const SELF = "http://admin.bookstore.local";
+      const badge = document.getElementById("badge");
+      document.getElementById("lnk-login").href  = AUTH + "/?return_to=" + encodeURIComponent(SELF);
+      // 两步登出（同用户端页注释）
+      document.getElementById("lnk-logout").addEventListener("click", function (e) {
+        e.preventDefault();
+        fetch(AUTH + "/self-service/logout/browser?return_to=" + encodeURIComponent(SELF), {
+          credentials: "include", headers: { Accept: "application/json" }
+        })
+          .then(function (r) { return r.json(); })
+          .then(function (d) { location.href = d.logout_url; })
+          .catch(function () { location.href = AUTH + "/?return_to=" + encodeURIComponent(SELF); });
+      });
+
+      fetch(AUTH + "/sessions/whoami", { credentials: "include", headers: { Accept: "application/json" } })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (s) {
+          if (s && s.active) {
+            const t = s.identity.traits || {};
+            badge.textContent = "已登录 · " + (t.email || t.username || s.identity.id.slice(0, 8));
+            badge.className = "badge on";
+            document.getElementById("who").textContent = (t.username || "") + " <" + (t.email || "") + "> —— 是否具备 Role:admin 由 Keto 判决，页面不做第二处判断";
+            document.getElementById("anon").hidden = true;
+            document.getElementById("authed").hidden = false;
+          } else {
+            badge.textContent = "未登录"; badge.className = "badge off";
+          }
+        })
+        .catch(function () { badge.textContent = "会话服务不可达"; badge.className = "badge off"; });
+    </script>
+  </body>
+  </html>
+auth.html: |
+  <!doctype html>
+  <html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>书店 · 统一登录</title>
+    <style>
+      * { box-sizing: border-box; }
+      body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; background: #f6f7f9; color: #1c2733; }
+      main { max-width: 420px; margin: 64px auto; padding: 0 20px; }
+      .card { background: #fff; border: 1px solid #e3e7ec; border-radius: 12px; padding: 28px 32px; }
+      h1 { font-size: 20px; margin: 0 0 4px; }
+      .muted { color: #667085; font-size: 13.5px; line-height: 1.7; margin: 8px 0; }
+      label { display: block; font-size: 13px; margin: 14px 0 4px; color: #344054; }
+      input { width: 100%; padding: 9px 12px; border: 1px solid #d0d5dd; border-radius: 8px; font-size: 14px; }
+      form button, .btn { display: block; width: 100%; margin-top: 18px; padding: 10px; border-radius: 8px; border: 1px solid #1d4ed8; background: #1d4ed8; color: #fff; font-size: 14.5px; cursor: pointer; text-decoration: none; text-align: center; box-sizing: border-box; }
+      .btn.ghost { background: #fff; color: #1d4ed8; margin-top: 10px; }
+      a { color: #1d4ed8; }
+      .msg { padding: 8px 12px; border-radius: 8px; font-size: 13px; margin: 10px 0 0; }
+      .msg.error { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+      .switch { text-align: center; font-size: 13.5px; margin-top: 16px; }
+      .node-msg { color: #b91c1c; font-size: 12.5px; margin-top: 4px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="card">
+        <div id="app"><p class="muted">加载中…</p></div>
+      </div>
+      <p class="muted" style="text-align:center">auth.bookstore.local —— Kratos self-service 的 UI 节点（Day 24 补上 Day 21 挂账的登录页）</p>
+    </main>
+    <script>
+      // 通用 Kratos self-service 渲染器：一个页面接 login/registration/
+      // recovery/verification/settings 五种 flow——ui_url 是全局单值，
+      // 两个门户的差异全靠 return_to 回跳（Kratos 的标准做法）。
+      const ALLOWED_RETURN = ["http://order.bookstore.local/", "http://admin.bookstore.local/", "http://auth.bookstore.local/"];
+      const DEFAULT_RETURN = "http://order.bookstore.local/";
+      const app = document.getElementById("app");
+      const params = new URLSearchParams(location.search);
+
+      function esc(s) {
+        return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+          return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+        });
+      }
+      function storedReturn() { return sessionStorage.getItem("return_to") || ""; }
+      function rememberReturn(rt) {
+        // 白名单客户端也过一遍（服务端 Kratos 在 flow 发起时还会再拒一次）
+        if (rt && ALLOWED_RETURN.some(function (a) { return rt === a || rt.indexOf(a) === 0; })) {
+          sessionStorage.setItem("return_to", rt);
+        }
+      }
+      function go(type) {
+        const back = storedReturn();
+        location.href = "/self-service/" + type + "/browser" +
+          (type === "login" && back ? "?return_to=" + encodeURIComponent(back) : "");
+      }
+      function landing() {
+        const mode = params.get("mode");
+        if (mode === "registration") { go("registration"); return; }
+        const back = storedReturn();
+        app.innerHTML =
+          "<h1>书店统一登录</h1>" +
+          "<p class='muted'>用户端与管理端共用这一个登录页；" +
+          (back ? "登录后回到 <b>" + esc(back) + "</b>" : "登录后进入用户端") + "。</p>" +
+          "<button class='btn' id='b1'>登录</button>" +
+          "<button class='btn ghost' id='b2'>注册新账号</button>";
+        document.getElementById("b1").onclick = function () { go("login"); };
+        document.getElementById("b2").onclick = function () { go("registration"); };
+      }
+      async function loadFlow(type, id) {
+        const r = await fetch("/self-service/" + type + "/flows?id=" + encodeURIComponent(id), {
+          headers: { Accept: "application/json" }, credentials: "same-origin"
+        });
+        if (!r.ok) return null;
+        return r.json();
+      }
+      function renderFlow(flow, type) {
+        const titles = { login: "登录", registration: "注册", recovery: "找回账号", verification: "验证邮箱", settings: "账户设置" };
+        const msgs = (flow.ui.messages || []).map(function (m) {
+          return "<div class='msg " + esc(m.type || "error") + "'>" + esc(m.text) + "</div>";
+        }).join("");
+        let fields = "", buttons = "";
+        const providers = [];
+        let csrf = "";
+        (flow.ui.nodes || []).forEach(function (n) {
+          const a = n.attributes || {};
+          if (a.name === "csrf_token") csrf = a.value || "";
+          if (a.name === "provider") { providers.push(n); return; }  // 三方按钮：循环后单独成表单
+          const label = (n.meta && n.meta.label && n.meta.label.text) || a.name || "";
+          const nodeMsgs = (n.messages || []).map(function (m) { return "<div class='node-msg'>" + esc(m.text) + "</div>"; }).join("");
+          if (a.type === "hidden") {
+            fields += "<input type='hidden' name='" + esc(a.name) + "' value='" + esc(a.value || "") + "'>";
+          } else if (a.type === "submit") {
+            buttons += "<button type='submit' name='" + esc(a.name) + "' value='" + esc(a.value || "") + "'>" + esc(label || "提交") + "</button>";
+          } else if (a.type === "password") {
+            fields += "<label>" + esc(label) + "<input type='password' name='" + esc(a.name) +
+              "' autocomplete='" + (a.name === "password" ? "current-password" : "new-password") + "' required></label>" + nodeMsgs;
+          } else {
+            fields += "<label>" + esc(label) + "<input type='" + (a.type === "email" ? "email" : "text") +
+              "' name='" + esc(a.name) + "' value='" + esc(a.value || "") + "' required></label>" + nodeMsgs;
+          }
+        });
+        const alt = type === "login"
+          ? "<div class='switch'>还没有账号？<a href='/?mode=registration'>注册</a></div>"
+          : "<div class='switch'>已有账号？<a href='/'>返回登录</a></div>";
+        // 三方登录按钮：独立小表单 + 原生提交。Kratos 对 provider 提交回的是
+        // 302 到 IdP（跨站），fetch 跟不了重定向链——必须让浏览器自己走。
+        // 主表单 #f 的 fetch 处理器绑不到它们，天然分流。
+        let providerForms = "";
+        providers.forEach(function (n) {
+          const a = n.attributes || {};
+          const plabel = (n.meta && n.meta.label && n.meta.label.text) || ("使用 " + (a.value || "IdP") + " 登录");
+          providerForms += "<form class='oidc' method='post' action='" + esc(flow.ui.action) + "'>" +
+            "<input type='hidden' name='csrf_token' value='" + esc(csrf) + "'>" +
+            "<button type='submit' name='provider' value='" + esc(a.value || "") + "'>" +
+            esc(plabel) + "</button></form>";
+        });
+        app.innerHTML = "<h1>" + esc(titles[type] || type) + "</h1>" + msgs +
+          "<form id='f' action='" + esc(flow.ui.action) + "' method='" + esc(flow.ui.method || "POST") + "'>" +
+          fields + buttons + "</form>" + providerForms + alt;
+        document.getElementById("f").addEventListener("submit", async function (e) {
+          e.preventDefault();
+          const body = new URLSearchParams(new FormData(e.target));
+          const resp = await fetch(flow.ui.action, {
+            method: flow.ui.method || "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+            body: body, credentials: "same-origin"
+          });
+          let data = null;
+          try { data = await resp.json(); } catch (err) { /* 非 JSON 响应走下面兜底 */ }
+          if (resp.ok) {                                  // 成功：cookie 已下发，JS 执行回跳
+            location.href = storedReturn() || DEFAULT_RETURN;
+            return;
+          }
+          if (data && data.ui) { renderFlow(data, type); return; }   // 错误：Kratos 回传新节点（csrf 可能轮换）
+          const m = data && data.messages && data.messages[0];
+          app.insertAdjacentHTML("beforeend",
+            "<div class='msg error'>" + esc(m ? m.text : "请求失败（HTTP " + resp.status + "）") + "</div>");
+        });
+      }
+      async function start() {
+        const rt = params.get("return_to");
+        if (rt) rememberReturn(rt);
+        const id = params.get("flow");
+        if (!id) {
+          // Day 24: OAuth2 登录挑战回跳（hydra-login-consent 重定向过来带 auto=1）——
+          // 存好 return_to 后直接发起 login flow，不落 landing 让用户多点一下
+          if (params.get("auto") === "1" && storedReturn()) { go("login"); return; }
+          landing(); return;
+        }
+        for (const t of ["login", "registration", "recovery", "verification", "settings"]) {
+          const f = await loadFlow(t, id);
+          if (f) { renderFlow(f, t); return; }
+        }
+        app.innerHTML = "<h1>链接无效或已过期</h1><div class='switch'><a href='/'>返回登录</a></div>";
+      }
+      start();
+    </script>
+  </body>
+  </html>
+{{- end -}}
+{{- if .Values.portal.enabled }}
+---
+# ConfigMap：nginx.conf + 三页（文件类配置进 ConfigMap，不进 values——Day 19 收录原则）
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: portal-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "portal") | nindent 4 }}
+data:
+{{ include "portal.files" . | indent 2 }}
+---
+# Deployment：单副本（与认证栈同为学习栈单副本，HPA 挂账 Day 21 §七）
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: portal
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: portal
+    {{- include "bookstore.labels" (dict "root" . "name" "portal") | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: portal
+  template:
+    metadata:
+      labels:
+        app: portal
+      annotations:
+        # 页面/配置是文件类内容：改了要滚动更新（html 每请求读盘，
+        # nginx.conf 只在启动时读——没有这个注解 conf 改动不重启）
+        checksum/files: {{ include "portal.files" . | sha256sum | quote }}
+    spec:
+      containers:
+        - name: nginx
+          image: {{ .Values.portal.image.repository }}:{{ .Values.portal.image.tag }}
+          imagePullPolicy: {{ .Values.portal.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 80
+              protocol: TCP
+          volumeMounts:
+            - name: config
+              mountPath: /etc/nginx/nginx.conf
+              subPath: nginx.conf
+            - name: config
+              mountPath: /usr/share/nginx/html/user/index.html
+              subPath: user.html
+            - name: config
+              mountPath: /usr/share/nginx/html/console/index.html
+              subPath: console.html
+            - name: config
+              mountPath: /usr/share/nginx/html/auth/index.html
+              subPath: auth.html
+          # 探针打 Pod IP → Host 落进 default_server 的 /health
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 80
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 80
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.portal.resources | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: portal-config
+---
+# Service：网关三条门户路由共用（nginx 按 Host 分发）
+apiVersion: v1
+kind: Service
+metadata:
+  name: portal
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: portal
+    {{- include "bookstore.labels" (dict "root" . "name" "portal") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app: portal
+  ports:
+    - name: http
+      port: 80
+      targetPort: 80
+      protocol: TCP
+{{- end }}

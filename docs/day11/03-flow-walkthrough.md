@@ -281,16 +281,22 @@ resp, _ := http.Post("http://localhost:4444/oauth2/token", ...)
 {
     "issuer": "http://localhost:4444/",
     "authorization_endpoint": "http://localhost:4444/oauth2/auth",
+    "device_authorization_endpoint": "http://localhost:4444/oauth2/device/auth",
     "token_endpoint": "http://localhost:4444/oauth2/token",
     "userinfo_endpoint": "http://localhost:4444/userinfo",
     "jwks_uri": "http://localhost:4444/jwks.json",
     "scopes_supported": ["openid", "offline", "email", "profile"],
     "response_types_supported": ["code", "id_token", "token"],
-    "grant_types_supported": ["authorization_code", "refresh_token", "implicit", "client_credentials"],
+    "grant_types_supported": ["authorization_code", "refresh_token", "implicit", "client_credentials", "urn:ietf:params:oauth:grant-type:device_code"],
     "subject_types_supported": ["public"],
     "id_token_signing_alg_values_supported": ["RS256"]
 }
 ```
+
+> 更正（Day 24）：本表最初手抄时漏了 device flow 两项——v26.2.0
+> 内置 RFC 8628（上游 PR #3912），discovery 实测含
+> `device_authorization_endpoint` 与 `urn:...device_code`。启用链路
+> 见 `docs/day24/06-device-flow.md`。
 
 ### ID Token Claims
 

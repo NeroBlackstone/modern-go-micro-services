@@ -76,7 +76,8 @@ Compose 里三个一次性动作，K8s 里三种落位（各自的"为什么"）
 | `keto-migrate` 服务 | Keto Deployment 的 **initContainer** | 同上 |
 | `keto-init` 服务（导入关系元组） | **Helm hook Job**（post-install/post-upgrade） | 它要调 **keto 自己的 Write API**——同 Pod 的 initContainer 够不到"还没启动的自己"，必须是独立 Pod。而普通 Job 有两个坑：① upgrade 时改元组内容 → Job spec 不可变 → **immutable field 报错**；② 不重跑。hook（`before-hook-creation` 删旧建新）是标准解法 |
 
-hook Job 的时序兜底：`backoffLimit: 10`——hook 触发时 keto 未必就绪，Job 失败重试直到 Write API 可用（指数退避上限约 5 分钟，覆盖 helm `--wait` 前后的任意时序）。幂等性依赖 Keto 的**元组集合语义**：重复 create 同一元组是 no-op，每次 upgrade 重跑安全。
+hook Job 的时序兜底：`backoffLimit: 10`——hook 触发时 keto 未必就绪，Job 失败重试直到 Write API 可用（指数退避上限约 5 分钟，覆盖 helm `--wait` 前后的任意时序）。~~幂等性依赖 Keto 的**元组集合语义**：重复 create 同一元组是 no-op，每次 upgrade 重跑安全。~~
+**Day 24 实测推翻**：v26 的 create 不去重，每次 upgrade 元组 +9（挂账）；**Day 24 当日销账**——Job 改为先 delete 后 create（空库 delete 回 NotFound，`|| true` 容错），见 04 篇 §五。
 
 ## 决策 4：签名密钥从 JWT_SECRET 派生——顺手修掉 Day 10 的结构性 Bug
 

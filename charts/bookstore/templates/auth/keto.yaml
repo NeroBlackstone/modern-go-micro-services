@@ -201,7 +201,11 @@ spec:
       protocol: TCP
 ---
 # 关系元组初始化 Job（Helm hook：每次 install/upgrade 后重跑）
-# 幂等性依赖 Keto 的元组集合语义（重复 create 同一元组 = no-op）
+# Day 24 挂账①销账：keto create 不幂等——实测每次 upgrade 元组 +9（重复行不报错），
+# 改为先 delete 再 create。delete 对库里不存在的元组回 NotFound 退出 255
+# （fresh install 必然如此），故 `|| true` 容错：删不掉直接交给 create；
+# 删成功则顺带清掉历史重复行（delete 按元组内容匹配，删的是种子 9 条的所有副本，
+# 测试期运行时写入的元组不在种子文件里，不受影响）。
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -226,12 +230,12 @@ spec:
           image: {{ .Values.keto.image.repository }}:{{ .Values.keto.image.tag }}
           imagePullPolicy: {{ .Values.keto.image.pullPolicy }}
           workingDir: /etc/config/keto
+          command: ["sh", "-c"]
           args:
-            - relation-tuple
-            - create
-            - -f
-            - ./relation-tuples
-            - --insecure-disable-transport-security
+            - |
+              set -e
+              keto relation-tuple delete -f ./relation-tuples --insecure-disable-transport-security || true
+              exec keto relation-tuple create -f ./relation-tuples --insecure-disable-transport-security
           env:
             # 与 Compose keto-init 同名同值（host:port 裸格式，非 URL）
             - name: KETO_WRITE_REMOTE

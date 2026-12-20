@@ -2,6 +2,7 @@
 /server
 /consumer
 /book-service
+/mock-idp
 /bin/
 *.exe
 *.exe~

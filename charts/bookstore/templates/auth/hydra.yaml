@@ -1,0 +1,173 @@
+# Ory Hydra OAuth2/OIDC Provider（Day 24：自 Compose 栈收编，原 compose.yml hydra-migrate + hydra）
+#
+# 与 Compose 的结构差异（照 Day 21 kratos 迁移的同款三件套）：
+#   · hydra-migrate 一次性服务 → 本 Deployment 的 initContainer（migrate sql -e --yes），
+#     DB 未就绪时 init 失败 → Pod 重启收敛
+#   · ./configs/hydra 挂载 → ConfigMap（files/auth/hydra，Helm .Files.Get）
+#   · URL 类配置不改文件（保持与 configs/hydra/hydra.yml 逐字节同源），K8s 侧
+#     用 env 覆盖——compose 传 DSN env 是同款先例：
+#       URLS_SELF_ISSUER   文件里是 localhost:4444（Compose 用），K8s 必须钉成
+#                         auth 域公网地址，否则 discovery/token 的 iss 与
+#                         浏览器可达性全错
+#       URLS_LOGIN/CONSENT/LOGOUT  文件里是 compose 服务名（浏览器解析不了），
+#                         K8s 改指 auth 域 /oauth2-ui/*（网关反代到 login-consent）
+#   · 4445 管理 API 不进 Service 外的任何路由——照 kratos 4434 先例永不暴露，
+#     client 导入走 kubectl exec（k8s-deploy.sh）
+{{- if .Values.hydra.enabled }}
+---
+# ConfigMap: 配置文件 + 非敏感配置（键名 = 环境变量名，Day 16 约定）
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hydra-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "hydra") | nindent 4 }}
+data:
+  {{- range $key, $value := .Values.hydra.config }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+  # 静态配置文件（源 configs/hydra，同源两份——逐字节一致，URL 覆盖走上面的 env）
+  hydra.yml: |-
+{{ .Files.Get "files/auth/hydra/hydra.yml" | indent 4 }}
+  # OAuth2 Client 清单：kubectl exec hydra -- hydra import client 用
+  # （桌面客户端 = public client + PKCE，OAuth2 标准通道的入口）
+  clients.json: |-
+{{ .Files.Get "files/auth/hydra/clients.json" | indent 4 }}
+---
+# Secret: 敏感配置（DSN 含库密码 + secrets.system 可走文件）
+apiVersion: v1
+kind: Secret
+metadata:
+  name: hydra-secret
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "hydra") | nindent 4 }}
+type: Opaque
+stringData:
+  {{- range $key, $value := .Values.hydra.secret }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+---
+# Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hydra
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: hydra
+    {{- include "bookstore.labels" (dict "root" . "name" "hydra") | nindent 4 }}
+spec:
+  replicas: {{ .Values.hydra.replicaCount }}
+  selector:
+    matchLabels:
+      app: hydra
+  template:
+    metadata:
+      labels:
+        app: hydra
+      annotations:
+        {{- include "bookstore.checksums" (dict "config" .Values.hydra.config "secret" .Values.hydra.secret) | nindent 8 }}
+        # 文件类配置不进 values，单独算哈希：改 files/auth/hydra/* → 滚动更新
+        checksum/files: {{ list
+            (.Files.Get "files/auth/hydra/hydra.yml")
+            (.Files.Get "files/auth/hydra/clients.json")
+          | join "" | sha256sum | quote }}
+    spec:
+      # migrate 先行：postgres-hydra 未就绪则失败重启收敛（kratos 同款）
+      # 语法照 compose hydra-migrate：migrate sql -e --yes（hydra 无 up 子命令，与 kratos 不同）
+      initContainers:
+        - name: migrate
+          image: {{ .Values.hydra.image.repository }}:{{ .Values.hydra.image.tag }}
+          imagePullPolicy: {{ .Values.hydra.image.pullPolicy }}
+          args: ["migrate", "sql", "-e", "--yes"]
+          env:
+            {{- range $name, $_ := .Values.hydra.secret }}
+            - name: {{ $name }}
+              valueFrom:
+                secretKeyRef:
+                  name: hydra-secret
+                  key: {{ $name }}
+            {{- end }}
+      containers:
+        - name: hydra
+          image: {{ .Values.hydra.image.repository }}:{{ .Values.hydra.image.tag }}
+          imagePullPolicy: {{ .Values.hydra.image.pullPolicy }}
+          args: ["serve", "all", "-c", "/etc/config/hydra/hydra.yml", "--dev"]
+          ports:
+            - name: public
+              containerPort: 4444
+              protocol: TCP
+            - name: admin
+              containerPort: 4445
+              protocol: TCP
+          env:
+            {{- range $name, $_ := .Values.hydra.config }}
+            - name: {{ $name }}
+              valueFrom:
+                configMapKeyRef:
+                  name: hydra-config
+                  key: {{ $name }}
+            {{- end }}
+            {{- range $name, $_ := .Values.hydra.secret }}
+            - name: {{ $name }}
+              valueFrom:
+                secretKeyRef:
+                  name: hydra-secret
+                  key: {{ $name }}
+            {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/config/hydra
+          startupProbe:
+            httpGet:
+              path: /health/ready
+              port: 4444
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /health/alive
+              port: 4444
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 4444
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.hydra.resources | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: hydra-config
+---
+# Service: 公共 API（OAuth2/OIDC 端点，网关 auth 域反代）+ 管理 API（仅集群内）
+apiVersion: v1
+kind: Service
+metadata:
+  name: hydra
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: hydra
+    {{- include "bookstore.labels" (dict "root" . "name" "hydra") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app: hydra
+  ports:
+    - name: public
+      port: 4444
+      targetPort: 4444
+      protocol: TCP
+    - name: admin
+      port: 4445
+      targetPort: 4445
+      protocol: TCP
+{{- end }}

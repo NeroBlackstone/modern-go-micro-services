@@ -1,0 +1,136 @@
+# PostgreSQL for Hydra（独立库，照 postgres-kratos 模式；Day 24 OAuth2 收编）
+# Compose 对照：compose.yml postgres-hydra（host 端口 5436 仅 Compose 需要，K8s 不暴露）
+{{- if .Values.postgresHydra.enabled }}
+---
+# ConfigMap: 非敏感配置
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-hydra-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "postgres-hydra") | nindent 4 }}
+data:
+  {{- range $key, $value := .Values.postgresHydra.config }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+---
+# Secret: 敏感配置
+apiVersion: v1
+kind: Secret
+metadata:
+  name: postgres-hydra-secret
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "postgres-hydra") | nindent 4 }}
+type: Opaque
+stringData:
+  {{- range $key, $value := .Values.postgresHydra.secret }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+---
+# PersistentVolumeClaim: 持久化存储（helm uninstall 时保留）
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-hydra-data
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "postgres-hydra") | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: {{ .Values.postgresHydra.storage.size }}
+---
+# Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres-hydra
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: postgres-hydra
+    {{- include "bookstore.labels" (dict "root" . "name" "postgres-hydra") | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres-hydra
+  template:
+    metadata:
+      labels:
+        app: postgres-hydra
+    spec:
+      containers:
+        - name: postgres
+          image: {{ .Values.postgresHydra.image.repository }}:{{ .Values.postgresHydra.image.tag }}
+          imagePullPolicy: {{ .Values.postgresHydra.image.pullPolicy }}
+          ports:
+            - containerPort: 5432
+          env:
+            {{- range $key, $_ := .Values.postgresHydra.config }}
+            - name: {{ $key }}
+              valueFrom:
+                configMapKeyRef:
+                  name: postgres-hydra-config
+                  key: {{ $key }}
+            {{- end }}
+            {{- range $key, $_ := .Values.postgresHydra.secret }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-hydra-secret
+                  key: {{ $key }}
+            {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql
+          startupProbe:
+            exec:
+              command: ["pg_isready", "-U", {{ .Values.postgresHydra.config.POSTGRES_USER | quote }}, "-d", {{ .Values.postgresHydra.config.POSTGRES_DB | quote }}]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 10
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", {{ .Values.postgresHydra.config.POSTGRES_USER | quote }}, "-d", {{ .Values.postgresHydra.config.POSTGRES_DB | quote }}]
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", {{ .Values.postgresHydra.config.POSTGRES_USER | quote }}, "-d", {{ .Values.postgresHydra.config.POSTGRES_DB | quote }}]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+          # Day 18：requests = limits → Guaranteed QoS
+          resources:
+            {{- toYaml .Values.postgresHydra.resources | nindent 12 }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: postgres-hydra-data
+---
+# Service: ClusterIP
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-hydra
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: postgres-hydra
+    {{- include "bookstore.labels" (dict "root" . "name" "postgres-hydra") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app: postgres-hydra
+  ports:
+    - port: 5432
+      targetPort: 5432
+      protocol: TCP
+{{- end }}

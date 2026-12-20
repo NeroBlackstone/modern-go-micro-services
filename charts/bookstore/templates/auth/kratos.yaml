@@ -23,10 +23,8 @@ data:
 {{ .Files.Get "files/auth/kratos/kratos.yml" | indent 4 }}
   identity.schema.json: |-
 {{ .Files.Get "files/auth/kratos/identity.schema.json" | indent 4 }}
-  oidc.github.jsonnet: |-
-{{ .Files.Get "files/auth/kratos/oidc.github.jsonnet" | indent 4 }}
-  oidc.google.jsonnet: |-
-{{ .Files.Get "files/auth/kratos/oidc.google.jsonnet" | indent 4 }}
+  oidc.mock.jsonnet: |-
+{{ .Files.Get "files/auth/kratos/oidc.mock.jsonnet" | indent 4 }}
   webhook_body.jsonnet: |-
 {{ .Files.Get "files/auth/kratos/webhook_body.jsonnet" | indent 4 }}
 ---
@@ -68,8 +66,7 @@ spec:
         checksum/files: {{ list
             (.Files.Get "files/auth/kratos/kratos.yml")
             (.Files.Get "files/auth/kratos/identity.schema.json")
-            (.Files.Get "files/auth/kratos/oidc.github.jsonnet")
-            (.Files.Get "files/auth/kratos/oidc.google.jsonnet")
+            (.Files.Get "files/auth/kratos/oidc.mock.jsonnet")
             (.Files.Get "files/auth/kratos/webhook_body.jsonnet")
           | join "" | sha256sum | quote }}
     spec:

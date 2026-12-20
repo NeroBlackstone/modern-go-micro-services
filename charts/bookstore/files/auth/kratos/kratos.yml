@@ -1,33 +1,83 @@
 # Ory Kratos 身份管理服务器配置
 # 文档: https://www.ory.sh/docs/kratos/reference/configuration
+#
+# Day 24（双门户）改动——改 domain 要和多处同步（同源义务）：
+#   · 本文件的 return_to 白名单 / ui_url / CORS 源 / oidc mock 的 auth_url
+#   · charts/bookstore/templates/portal/portal.yaml 三页里的三个 origin
+#   · charts/bookstore/values.yaml 的 mockIdp.config（PUBLIC_BASE_URL、
+#     ALLOWED_REDIRECT_URI 两个 URL 也钉着 domain）
+#   · configs/kratos/kratos.yml（Compose 存档副本）
 
 # 数据库连接（PostgreSQL）
 dsn: "postgres://kratos:kratos_secret@postgres-kratos:5432/kratos?sslmode=disable"
 
+# 会话 cookie：跨子域共享的钥匙。
+# 登录发生在 auth.bookstore.local，但 order./admin. 门户和它们的 API
+# 都要带上这个 cookie——只有 Domain 降级到父域 bookstore.local 才行
+# （浏览器规则：子域可以给父域设 cookie，反之不行）。
+# 只放宽 session cookie；CSRF cookie 保持 host-only——登录页和 Kratos
+# 同域（网关把 /self-service 反代到 auth 域下），CSRF 不需要跨子域。
+session:
+  cookie:
+    domain: bookstore.local
+
 # 自服务流程配置
 selfservice:
-  # 默认浏览器返回地址
-  default_browser_return_url: http://localhost:4455/
+  # 默认浏览器返回地址（未带 return_to 时的落点 = 用户端门户）
+  default_browser_return_url: http://order.bookstore.local/
+
+  # return_to 白名单：两个门户 + 登录页自身 + OAuth2 挑战回跳（Day 24）。
+  # 开放重定向防线——login/registration 发起时 Kratos 先对表，
+  # 白名单外（如 evil.com）直接拒绝，不进 flow。
+  allowed_return_urls:
+    - http://order.bookstore.local/
+    - http://admin.bookstore.local/
+    - http://auth.bookstore.local/
+    # hydra-login-consent 无 session 时的回跳落点（挑战值走 cookie，
+    # 不在 URL 里——所以这条是静态的，见 cmd/hydra-login-consent）
+    - http://auth.bookstore.local/oauth2-ui/login
 
   # 浏览器流程（UI 跳转）
   flows:
     # 登录流程
     login:
-      ui_url: http://localhost:4455/login
+      # ui_url 是全局单值：两个门户共用这一个统一登录页，
+      # 回跳哪个门户由发起时的 return_to 决定（Kratos 标准做法）
+      ui_url: http://auth.bookstore.local/
       lifespan: 720h  # 30 天会话有效期
       before:
         hooks: []
       after:
         hooks: []
+        # login 侧 OIDC 成功默认发 session（schema 也不收 session hook）；
+        # 新身份走注册路径默认不发，session 挂在 registration.after.oidc
 
     # 注册流程
     registration:
-      ui_url: http://localhost:4455/registration
+      ui_url: http://auth.bookstore.local/
       enabled: true
       before:
         hooks: []
       after:
         password:
+          hooks:
+            # 先写 Keto Group:users（注册钩子），session 必须最后——
+            # 它会改写响应，之后不再执行任何 hook（Ory 文档明确）
+            - hook: web_hook
+              config:
+                url: http://webhook:8080/webhooks/registration
+                method: POST
+                body: base64://ZnVuY3Rpb24oY3R4KSB7CiAgaWRlbnRpdHk6IGN0eC5pZGVudGl0eQp9Cg==
+                response:
+                  ignore: true
+            # Day 24: 注册即登录（auto-login）。
+            # 默认不发 session 是防账号枚举；学习栈要"注册完直接进"的
+            # UX，显式加 session hook——这正是 Ory 文档的标准做法
+            - hook: session
+        # Day 24 三方登录: OIDC 首登创建的新 identity 不走 password 注册，
+        # 同款 Keto webhook 必须挂到这里，否则 Group:users 漏写、授权层
+        # 没有这个人。
+        oidc:
           hooks:
             - hook: web_hook
               config:
@@ -36,20 +86,24 @@ selfservice:
                 body: base64://ZnVuY3Rpb24oY3R4KSB7CiAgaWRlbnRpdHk6IGN0eC5pZGVudGl0eQp9Cg==
                 response:
                   ignore: true
+            # v26 的 OIDC 新身份默认不发 session（callback 响应里只有
+            # csrf/continuity cookie）——不挂这条，登录回跳后 whoami 401。
+            # session 必须最后（改写响应，之后不再执行任何 hook）
+            - hook: session
 
     # 设置流程（修改个人资料）
     settings:
-      ui_url: http://localhost:4455/settings
+      ui_url: http://auth.bookstore.local/
 
     # 邮箱验证流程
     verification:
       enabled: true
-      ui_url: http://localhost:4455/verification
+      ui_url: http://auth.bookstore.local/
 
     # 账户恢复流程（忘记密码）
     recovery:
       enabled: true
-      ui_url: http://localhost:4455/recovery
+      ui_url: http://auth.bookstore.local/
 
   # 认证方式配置
   methods:
@@ -57,24 +111,31 @@ selfservice:
     password:
       enabled: true
 
-    # 社交登录（OIDC）
+    # 三方登录（OIDC）—— Day 24: 对端是 mock-idp（协议道具，非身份源）。
+    # 换真实 IdP（Google/GitHub）只动 issuer_url/auth_url/token_url/凭证
+    # 四个字段，链路一个字节不用改；原 google/github 占位配置已删
+    # （从未配过真凭证，portal 也从不渲染它们的按钮）。
     oidc:
       enabled: true
       config:
         providers:
-          # Google 登录（需要配置真实的 Client ID）
-          - id: google
-            provider: google
-            client_id: YOUR_GOOGLE_CLIENT_ID
-            client_secret: YOUR_GOOGLE_CLIENT_SECRET
-            mapper_url: file:///etc/config/kratos/oidc.google.jsonnet
-
-          # GitHub 登录（需要配置真实的 Client ID）
-          - id: github
-            provider: github
-            client_id: YOUR_GITHUB_CLIENT_ID
-            client_secret: YOUR_GITHUB_CLIENT_SECRET
-            mapper_url: file:///etc/config/kratos/oidc.github.jsonnet
+          - id: mock
+            provider: generic
+            label: "Mock IdP"
+            # issuer_url: id_token 验签 + discovery 拉取地址——Kratos 服务端
+            # 发起（集群内 svc 短名），浏览器从不访问，也不出现在任何重定向里
+            issuer_url: http://mock-idp:8080
+            # auth_url 浏览器跳（idp 子域，第三方跨站），token_url 服务端换
+            # （集群内）——受众不同，两个地址故意不一致
+            auth_url: http://idp.bookstore.local/oauth2/authorize
+            token_url: http://mock-idp:8080/oauth2/token
+            client_id: mock-idp-client
+            client_secret: mock-idp-secret
+            scope:
+              - openid
+              - email
+              - profile
+            mapper_url: file:///etc/config/kratos/oidc.mock.jsonnet
 
 # 身份配置
 identity:
@@ -88,9 +149,20 @@ serve:
   public:
     port: 4433
     host: 0.0.0.0
+    # UI action/重定向 URL 的计算基准。
+    # 实测（Day 24）：Cilium Gateway 转发时把 Host 改写成 Pod DNS
+    # （X-Forwarded-Host 才保留原 Host）——不钉死的话 ui.action 变成
+    # http://<pod>:4433/...，浏览器够不着。X-Forwarded-* 只影响
+    # request_url 记录，action URL 走这里。
+    base_url: http://auth.bookstore.local
     cors:
       enabled: true
       allowed_origins:
+        # Day 24: 两个门户跨域调 /sessions/whoami（带 cookie →
+        # 必须具体源 + allow_credentials，不能用 *）
+        - http://order.bookstore.local
+        - http://admin.bookstore.local
+        - http://auth.bookstore.local
         - http://localhost:4455
         - http://localhost:80
       allowed_methods:

@@ -1,0 +1,96 @@
+# Mock OIDC 身份提供方（Day 24 三方登录：协议道具，不是身份源）
+#
+# 与 hydra-login-consent 同款最简形态：纯 env 配置的单二进制 Deployment。
+# 代码 cmd/mock-idp，Dockerfile target mock-idp，k8s-deploy.sh 构建导入。
+#
+# 流量关系（谁打它）：
+#   浏览器     → idp.bookstore.local（网关 HTTPRoute + CNP，authorize 登录表单）
+#   Kratos     → mock-idp:8080（egress NP + mesh NP：discovery/jwks/token）
+#   它自己     → 零出站（不回调任何服务，回跳全靠浏览器 302）
+{{- if .Values.mockIdp.enabled }}
+---
+# ConfigMap: 非敏感配置（键名 = 环境变量名）
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mock-idp-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "mock-idp") | nindent 4 }}
+data:
+  {{- range $key, $value := .Values.mockIdp.config }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+---
+# Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mock-idp
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: mock-idp
+    {{- include "bookstore.labels" (dict "root" . "name" "mock-idp") | nindent 4 }}
+spec:
+  replicas: {{ .Values.mockIdp.replicaCount }}
+  selector:
+    matchLabels:
+      app: mock-idp
+  template:
+    metadata:
+      labels:
+        app: mock-idp
+        {{- include "bookstore.labels" (dict "root" . "name" "mock-idp") | nindent 8 }}
+      annotations:
+        {{- include "bookstore.checksums" (dict "config" .Values.mockIdp.config "secret" dict) | nindent 8 }}
+    spec:
+      containers:
+        - name: mock-idp
+          image: {{ .Values.mockIdp.image.repository }}:{{ .Values.mockIdp.image.tag }}
+          imagePullPolicy: {{ .Values.mockIdp.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            {{- range $name, $_ := .Values.mockIdp.config }}
+            - name: {{ $name }}
+              valueFrom:
+                configMapKeyRef:
+                  name: mock-idp-config
+                  key: {{ $name }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.mockIdp.resources | nindent 12 }}
+---
+# Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: mock-idp
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: mock-idp
+    {{- include "bookstore.labels" (dict "root" . "name" "mock-idp") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app: mock-idp
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+      protocol: TCP
+{{- end }}

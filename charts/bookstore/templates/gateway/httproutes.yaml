@@ -25,6 +25,16 @@ spec:
   hostnames:
     - order.{{ .Values.domain }}
   rules:
+    # Day 24: 根路径 Exact 分给用户端门户。Exact 优先级高于 PathPrefix /
+    # （Gateway API 匹配优先级），/health、/api/* 的路由与 Day 21-22 语义
+    # 一个字节都没动——白名单外路径仍落 oathkeeper 吃 Cilium L7 403。
+    - matches:
+        - path:
+            type: Exact
+            value: /
+      backendRefs:
+        - name: portal           # Day 24: 用户端门户（nginx 按 Host 分发）
+          port: 80
     - matches:
         - path:
             type: PathPrefix
@@ -58,6 +68,14 @@ spec:
   hostnames:
     - admin.{{ .Values.domain }}
   rules:
+    # Day 24: 根路径 Exact 分给管理员端门户（同 order，Exact > PathPrefix）
+    - matches:
+        - path:
+            type: Exact
+            value: /
+      backendRefs:
+        - name: portal
+          port: 80
     - matches:
         - path:
             type: PathPrefix
@@ -74,4 +92,125 @@ spec:
         - name: oathkeeper       # Day 21: 同 order，admin 路由也走反代
           port: 4456
 {{- end }}
+{{- end }}
+{{- if and .Values.gateway.enabled .Values.portal.enabled }}
+---
+# Day 24: auth 子域——统一登录页 + Kratos 反代同域。
+# 这是跨子域 cookie 方案的枢纽：浏览器只和 auth.bookstore.local 打交道
+# （登录页、flow、session 下发全在它身上），session cookie 带
+# Domain=bookstore.local 才能被 order/admin 子域带走。
+# 路径分流：/self-service 与 /sessions → Kratos（路由即白名单，网关层
+# 收敛路径集合），其余 Exact / → 门户页；4434 admin API 永不暴露。
+# 不设 serve.public.base_url：网关透传 Host，Kratos 从 Host 就能算对
+# ui.action——只有路径前缀反代（Host 变了）才需要 base_url。
+{{- if .Values.kratos.enabled }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: auth-route
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "portal") | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.gateway.name }}
+  hostnames:
+    - auth.{{ .Values.domain }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /self-service
+        - path:
+            type: PathPrefix
+            value: /sessions
+      backendRefs:
+        - name: kratos            # Day 24: 统一登录页的后端（flow CRUD + whoami）
+          port: 4433
+{{- if .Values.hydra.enabled }}
+    # Day 24: OAuth2/OIDC 公共端点 → hydra:4444（discovery/auth/token/userinfo/jwks）。
+    # 路由即白名单同款：4445 管理 API 不在任何规则里，网络层也不放行。
+    # /oauth2 与 /oauth2-ui 是不同路径段（PathPrefix 按段匹配），互不串。
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /.well-known
+        - path:
+            type: PathPrefix
+            value: /oauth2
+        - path:
+            type: PathPrefix
+            value: /userinfo
+        - path:
+            type: PathPrefix
+            value: /jwks.json
+      backendRefs:
+        - name: hydra
+          port: 4444
+    # Day 24: 登录/consent 桥——Hydra 把浏览器重定向到这里（urls.login/consent 覆盖值）。
+    # URLRewrite 剥掉 /oauth2-ui 前缀：桥的 mux 注册的是 /login /consent /logout
+    # （Compose 里 hydra 直连、无前缀），不剥的话桥回 Go 默认 404。
+    # ReplacePrefixMatch 是 Gateway API 标准字段（本集群 standard channel CRD 含 URLRewrite）。
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /oauth2-ui
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /
+      backendRefs:
+        - name: hydra-login-consent
+          port: 3001
+{{- end }}
+    - matches:
+        - path:
+            type: Exact
+            value: /
+      backendRefs:
+        - name: portal            # auth 登录/注册页（通用 flow 渲染器）
+          port: 80
+{{- end }}
+{{- end }}
+{{- if and .Values.gateway.enabled .Values.mockIdp.enabled }}
+---
+# Day 24 三方登录: idp 子域 —— Mock OIDC IdP 的浏览器入口。
+# 路由即白名单同款：/oauth2（authorize 登录表单 + token）、discovery、
+# jwks；Exact / 是说明页。它和 auth 域是两个 origin——"第三方"的
+# 跨站重定向链（Kratos RP ↔ IdP）就靠这个域边界演出来。
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: idp-route
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "mock-idp") | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.gateway.name }}
+  hostnames:
+    - idp.{{ .Values.domain }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /oauth2
+        - path:
+            type: PathPrefix
+            value: /.well-known
+        - path:
+            type: PathPrefix
+            value: /jwks.json
+      backendRefs:
+        - name: mock-idp
+          port: 8080
+    - matches:
+        - path:
+            type: Exact
+            value: /
+      backendRefs:
+        - name: mock-idp
+          port: 8080
 {{- end }}

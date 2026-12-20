@@ -63,4 +63,118 @@ spec:
               # rules.json: admin-order-routes (PUT /api/v1/admin/orders/...)
               - method: "PUT"
                 path: "/api/v1/admin/orders.*"
+{{- if .Values.portal.enabled }}
+---
+# Day 24: 网关 → 三合一门户（nginx 按 Host 分发 user/console/auth 三页）。
+# L4 即可：门户只发静态文件，路径集合由 HTTPRoute 收敛（网关只把
+# order/admin/auth 的 Exact `/` 送进来），没有 rules.json 要镜像。
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: allow-gateway-to-portal
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "portal") | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app: portal
+  ingress:
+    - fromEntities:
+        - ingress          # Gateway API 数据面 (cilium-envoy) 的保留身份
+      toPorts:
+        - ports:
+            - port: "80"
+              protocol: TCP
+---
+# Day 24: 网关 → Kratos（auth 子域反代 /self-service + /sessions）。
+# 路径白名单在 HTTPRoute（"路由即白名单"），这里不镜像路径集合——
+# 镜像 = 第二处会漂移的判决面（Day 22 决策 2 的反镜像逻辑）；
+# 端口只放 4433，4434 admin API 不在任何路由里，也就不给网络层放行。
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: allow-gateway-to-kratos
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "kratos") | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app: kratos
+  ingress:
+    - fromEntities:
+        - ingress
+      toPorts:
+        - ports:
+            - port: "4433"
+              protocol: TCP
+{{- end }}
+{{- if .Values.hydra.enabled }}
+---
+# Day 24: 网关 → Hydra 公共端点（auth 域 /oauth2、/.well-known、/userinfo）。
+# L4 即可：路径集合由 HTTPRoute 收敛（路由即白名单，同 portal/kratos 逻辑）；
+# 4445 管理 API 不在任何路由里，网络层也只放 4444。
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: allow-gateway-to-hydra
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "hydra") | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app: hydra
+  ingress:
+    - fromEntities:
+        - ingress          # Gateway API 数据面 (cilium-envoy) 的保留身份
+      toPorts:
+        - ports:
+            - port: "4444"
+              protocol: TCP
+---
+# Day 24: 网关 → 登录/consent 桥（auth 域 /oauth2-ui/*，浏览器重定向落点）
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: allow-gateway-to-hydra-login-consent
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "hydra-login-consent") | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app: hydra-login-consent
+  ingress:
+    - fromEntities:
+        - ingress
+      toPorts:
+        - ports:
+            - port: "3001"
+              protocol: TCP
+{{- end }}
+{{- end }}
+{{- if .Values.mockIdp.enabled }}
+---
+# Day 24 三方登录: 网关 → Mock IdP（idp 域 authorize 登录表单 + discovery/jwks）。
+# L4 即可：路径集合由 idp HTTPRoute 收敛（路由即白名单，同 portal/kratos/hydra）。
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: allow-gateway-to-mock-idp
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "mock-idp") | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app: mock-idp
+  ingress:
+    - fromEntities:
+        - ingress          # Gateway API 数据面 (cilium-envoy) 的保留身份
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
 {{- end }}

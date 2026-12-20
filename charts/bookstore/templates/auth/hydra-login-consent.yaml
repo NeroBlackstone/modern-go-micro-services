@@ -1,0 +1,102 @@
+# Hydra Login/Consent 桥（Day 24 收编，原 compose.yml hydra-login-consent）
+#
+# OAuth2 授权码流里 Kratos 和 Hydra 之间的胶水：Hydra 把浏览器重定向到
+# /oauth2-ui/login?login_challenge=...，本服务查 Kratos 会话（有则直接
+# accept，无则送去 auth 统一登录页），consent 开发模式自动批准。
+# 代码是现成的 cmd/hydra-login-consent（Day 11），Dockerfile target 已有，
+# 照 webhook 模式部署（纯 env 配置的最简形态）。
+{{- if .Values.hydraLoginConsent.enabled }}
+---
+# ConfigMap: 非敏感配置
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hydra-login-consent-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "hydra-login-consent") | nindent 4 }}
+data:
+  {{- range $key, $value := .Values.hydraLoginConsent.config }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+---
+# Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hydra-login-consent
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: hydra-login-consent
+    {{- include "bookstore.labels" (dict "root" . "name" "hydra-login-consent") | nindent 4 }}
+spec:
+  replicas: {{ .Values.hydraLoginConsent.replicaCount }}
+  selector:
+    matchLabels:
+      app: hydra-login-consent
+  template:
+    metadata:
+      labels:
+        app: hydra-login-consent
+      annotations:
+        {{- include "bookstore.checksums" (dict "config" .Values.hydraLoginConsent.config "secret" dict) | nindent 8 }}
+    spec:
+      containers:
+        - name: hydra-login-consent
+          image: {{ .Values.hydraLoginConsent.image.repository }}:{{ .Values.hydraLoginConsent.image.tag }}
+          imagePullPolicy: {{ .Values.hydraLoginConsent.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 3001
+              protocol: TCP
+          env:
+            {{- range $name, $_ := .Values.hydraLoginConsent.config }}
+            - name: {{ $name }}
+              valueFrom:
+                configMapKeyRef:
+                  name: hydra-login-consent-config
+                  key: {{ $name }}
+            {{- end }}
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 3001
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3001
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3001
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.hydraLoginConsent.resources | nindent 12 }}
+---
+# Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: hydra-login-consent
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: hydra-login-consent
+    {{- include "bookstore.labels" (dict "root" . "name" "hydra-login-consent") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app: hydra-login-consent
+  ports:
+    - name: http
+      port: 3001
+      targetPort: 3001
+      protocol: TCP
+{{- end }}

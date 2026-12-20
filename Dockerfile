@@ -23,6 +23,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -o hydra-login-consent-server ./cmd/hydra-
 RUN CGO_ENABLED=0 GOOS=linux go build -o oauth-client-demo-server ./cmd/oauth-client-demo
 RUN CGO_ENABLED=0 GOOS=linux go build -o webhook-server ./cmd/webhook
 RUN CGO_ENABLED=0 GOOS=linux go build -o admin-service-server ./cmd/admin-service
+RUN CGO_ENABLED=0 GOOS=linux go build -o mock-idp-server ./cmd/mock-idp
 
 # ==================== 图书服务 ====================
 FROM alpine:3.19 AS book-service
@@ -90,6 +91,19 @@ COPY --from=builder /app/webhook-server .
 EXPOSE 8080
 
 CMD ["./webhook-server"]
+
+# ==================== Mock IdP（Day 24 三方登录） ====================
+FROM alpine:3.19 AS mock-idp
+
+RUN apk --no-cache add ca-certificates tzdata
+
+WORKDIR /app
+
+COPY --from=builder /app/mock-idp-server .
+
+EXPOSE 8080
+
+CMD ["./mock-idp-server"]
 
 # ==================== 管理服务 ====================
 FROM alpine:3.19 AS admin-service
