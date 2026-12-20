@@ -30,9 +30,10 @@ authenticators:
   cookie_session:
     enabled: true
     config:
-      # Day 25: whoami 跨集群——kratos 在 corp 集群，本配置在 shop 集群。
-      # auth.corp.local 由 shop CoreDNS 解析到 corp 入口（内网 split-horizon），
-      # 经 corp 网关进 kratos——每个业务请求多一跳真实网络（热路径代价，docs/day25/02）
+      # Day 26 同步（**故意分叉**，与 charts 副本互指声明）：K8s 侧本项指向
+      # session-cache:8080/check（判决缓存，方案 A，docs/day26/02）；Compose
+      # 栈不引入 session-cache 组件（红线：不复活 Compose 栈），保持直连
+      # whoami——判决源语义一致，物理路径按部署形态各走各的。
       check_session_url: http://auth.corp.local/sessions/whoami
       preserve_path: true
       subject_from: identity.id
@@ -43,9 +44,7 @@ authenticators:
   bearer_token:
     enabled: true
     config:
-      # Day 25: whoami 跨集群——kratos 在 corp 集群，本配置在 shop 集群。
-      # auth.corp.local 由 shop CoreDNS 解析到 corp 入口（内网 split-horizon），
-      # 经 corp 网关进 kratos——每个业务请求多一跳真实网络（热路径代价，docs/day25/02）
+      # Day 26 同步（故意分叉，理由同 cookie_session：Compose 直连 whoami）
       check_session_url: http://auth.corp.local/sessions/whoami
       preserve_path: true
       subject_from: identity.id

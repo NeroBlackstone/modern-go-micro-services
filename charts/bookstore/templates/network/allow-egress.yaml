@@ -14,7 +14,10 @@
 #   book-service    → postgres-book:5432, redis:6379, otelcol:4318
 #   admin-service   → postgres-order:5432, otelcol:4318
 #   oathkeeper      → order:8080, admin:8084（L7 判决仍在接收端，见下）,
-#                     keto:4466, corp 集群入口:80（whoami 跨集群，Day 25）
+#                     session-cache:8080, keto:4466,
+#                     corp 集群入口:80（仅剩 jwt JWKS 后台拉取，Day 26 收窄）
+#   session-cache   → corp 集群入口:80（whoami 回源，热路径的跨集群段，
+#                     Day 26 从 oathkeeper 挪来；判决的本集群段在上面）
 #   keto + keto-init→ postgres-keto:5432, keto:4467（init 只用 4467）
 #   webhook         → keto:4467
 #   rabbitmq        → 仅 DNS（单节点无对端，erlang 需名字解析）
@@ -56,6 +59,7 @@ spec:
           - keto-init
           - webhook
           - rabbitmq
+          - session-cache   # Day 26: 解析 auth.corp.local（回源 whoami 走 CoreDNS hosts 注入）
   policyTypes:
     - Egress
   egress:
@@ -199,7 +203,7 @@ spec:
         - protocol: TCP
           port: 4318
 ---
-# oathkeeper 出站（认证链发起端：whoami 跨集群 → corp 入口、Check → keto、反代 → apps）
+# oathkeeper 出站（认证链发起端：session-cache 判决、Check → keto、反代 → apps）
 # 只做 L4 端口：oathkeeper→order/admin 的方法/路径判决在接收端
 # （l7-oathkeeper-to-order/admin），两边各判一半，叠加无交集
 apiVersion: networking.k8s.io/v1
@@ -230,10 +234,19 @@ spec:
       ports:
         - protocol: TCP
           port: 8084
+    # Day 26: 会话判决 → session-cache（check_session_url 改指后的热路径
+    # 第一跳，本集群内完成；跨集群回源由 session-cache 自己的 egress 承担）
+    - to:
+        - podSelector:
+            matchLabels:
+              app: session-cache
+      ports:
+        - protocol: TCP
+          port: 8080
 {{- if .Values.crossCluster.edgeCIDR }}
-    # Day 25 跨集群热路径：whoami → corp 集群（auth.corp.local 经 CoreDNS
-    # 解析到本桥网关 IP，宿主 edge 中转到 corp 入口）。每个业务请求多一跳
-    # 真实网络——代价可见才有资格谈优化（会话缓存/JWT 本地验签，docs/day25/02）。
+    # Day 26 保留的跨集群出站只剩**非热路径**：jwt 认证器的 JWKS 后台拉取
+    # （auth.corp.local/.well-known/jwks.json，周期缓存）+ 部署脚本 4e 的
+    # 连通性直测。热路径 whoami 已挪到 session-cache（allow-session-cache-egress）
     - to:
         - ipBlock:
             cidr: {{ .Values.crossCluster.edgeCIDR }}
@@ -306,5 +319,35 @@ spec:
       ports:
         - protocol: TCP
           port: 4467
+---
+# Day 26: session-cache 出站（whoami 回源——热路径唯一剩下的跨集群段）
+# auth.corp.local 经 shop CoreDNS 解析到本桥网关 IP（split-horizon hosts
+# 注入），宿主 edge 中转到 corp 入口。ipBlock 值 = crossCluster.edgeCIDR
+# （--set 注入的环境值，见 values.yaml）。判决缓存命中时这条规则不被触达
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-session-cache-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "session-cache") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: session-cache
+  policyTypes:
+    - Egress
+{{- if .Values.crossCluster.edgeCIDR }}
+  egress:
+    - to:
+        - ipBlock:
+            cidr: {{ .Values.crossCluster.edgeCIDR }}
+      ports:
+        - protocol: TCP
+          port: 80
+{{- end }}
+# edgeCIDR 未注入（非 deploy 流程的裸 helm install）时不写 egress 段：
+# policyTypes 声明了 Egress 但零规则 = 全拒——宁可回源失败
+# （oathkeeper 收 502 → 认证失败），不开无目的地的口子
 ---
 {{- end }}

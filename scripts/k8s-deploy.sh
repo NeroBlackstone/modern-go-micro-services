@@ -313,11 +313,13 @@ case $ACTION in
     docker build --target webhook -t bookstore-webhook:latest .
     docker build --target hydra-login-consent -t bookstore-hydra-login-consent:latest .
     docker build --target mock-idp -t bookstore-mock-idp:latest .
+    docker build --target session-cache -t bookstore-session-cache:latest .
     # 业务镜像按需分发；基础镜像本地有就两集群都导（谁用谁有）。
     # 分发策略不精确到"哪个集群用哪个"——导入是幂等的，漏一个才是事故。
     APP_IMAGES=(bookstore-book-service:latest bookstore-order-service:latest \
                 bookstore-admin-service:latest bookstore-webhook:latest \
-                bookstore-hydra-login-consent:latest bookstore-mock-idp:latest)
+                bookstore-hydra-login-consent:latest bookstore-mock-idp:latest \
+                bookstore-session-cache:latest)
     INFRA_IMAGES=()
     for img in postgres:18-alpine redis:8-alpine rabbitmq:4-management-alpine \
                oryd/kratos:v26.2.0 oryd/oathkeeper:v26.2.0 oryd/keto:v26.2.0 \
@@ -376,6 +378,9 @@ case $ACTION in
       --set "crossCluster.edgeCIDR=${SHOP_GW_IP}/32" \
       --force-conflicts \
       --wait --timeout 5m
+    # 本地镜像 latest+Never 通病（同 iam 侧注释）：session-cache 无状态，
+    # 显式滚一下保证跑的是新构建
+    ks -n bookstore rollout restart deploy/session-cache 2>/dev/null || true
 
     info "=== Step 5b: 部署监控栈 (charts/monitoring, shop 集群) ==="
     # Day 25 决策：监控跟业务群走（业务可观测性），corp 集群无监控栈。
@@ -426,6 +431,7 @@ case $ACTION in
     ks wait --for=condition=ready pod -l app=admin-service -n bookstore --timeout=120s
     ks wait --for=condition=ready pod -l app=keto -n bookstore --timeout=180s
     ks wait --for=condition=ready pod -l app=oathkeeper -n bookstore --timeout=120s
+    ks wait --for=condition=ready pod -l app=session-cache -n bookstore --timeout=60s
     ks wait --for=condition=ready pod -l app=webhook -n bookstore --timeout=60s
     ks wait --for=condition=ready pod -l app=portal -n bookstore --timeout=60s
     ks wait --for=condition=Programmed gateway/bookstore-gateway -n bookstore --timeout=120s
@@ -913,7 +919,8 @@ EOF
     info "shop/bookstore: NP=${NP_COUNT} CNP=${CNP_COUNT} | corp/iam: NP=${INP_COUNT} CNP=${ICNP_COUNT}"
     # Day 25 拆分基线（helm template 实测）：shop 23+6、corp 13+5。
     # 只降不升才查——新增策略是常态，凭空减少才是拆分漏搬。
-    [ "$NP_COUNT" -ge 23 ] || error "shop NetworkPolicy 少于 23（拆分漏搬？ charts/bookstore/templates/network/）"
+    # Day 26: 23 → 25（session-cache 入站 + 出站各一条；只降不升才查）
+    [ "$NP_COUNT" -ge 25 ] || error "shop NetworkPolicy 少于 25（拆分漏搬？ charts/bookstore/templates/network/）"
     [ "$CNP_COUNT" -ge 6 ] || error "shop CiliumNetworkPolicy 少于 6"
     [ "$INP_COUNT" -ge 13 ] || error "corp NetworkPolicy 少于 13（charts/iam/templates/network/）"
     [ "$ICNP_COUNT" -ge 5 ] || error "corp CiliumNetworkPolicy 少于 5"
@@ -1009,6 +1016,103 @@ EOF
     [ "$RC" -ne 0 ] || error "白名单外 webhook→order:8080 竟然通了"
     info "反向②: webhook→order 被拒 ✓（同集群 egress 判决）"
     info "跨集群边界就绪（两正向 + 两反向）"
+
+    info "=== 4f. 会话判决缓存冒烟 (Day 26: session-cache · 方案 A) ==="
+    # ① 回源通路：session-cache → auth.corp.local whoami。跨集群 egress
+    #    Day 26 从 oathkeeper 挪到本 Pod——NP ipBlock / CoreDNS hosts /
+    #    edge 任一断了都在这里暴露
+    OUT=$(ks exec -n bookstore deploy/session-cache -c session-cache -- \
+      wget -T 6 -S -O /dev/null "http://auth.${COMPANY_DOMAIN}/sessions/whoami" 2>&1 || true)
+    echo "$OUT" | grep -q "HTTP/" || \
+      error "session-cache 回源不通（allow-session-cache-egress / CoreDNS hosts / edge？): $OUT"
+    info "① session-cache → whoami 回源通路 ✓"
+    # ② 注册拿会话（同 1d⑤：注册即登录，cookie Domain=corp.local；
+    #    --resolve 钉真域名——curl 对 localhost 不存域 cookie，Host 头骗不了它）
+    R=(--resolve "auth.${COMPANY_DOMAIN}:80:127.0.0.1" \
+       --resolve "order.${BUSINESS_DOMAIN}:80:127.0.0.1" \
+       --resolve "admin.${BUSINESS_DOMAIN}:80:127.0.0.1")
+    JAR=$(mktemp)
+    TS=$(date +%s)
+    RF=$(curl -s "${R[@]}" -c "$JAR" -H "Accept: application/json" \
+      "http://auth.${COMPANY_DOMAIN}/self-service/registration/browser" | jq -r '.id')
+    CSRF=$(curl -s "${R[@]}" -c "$JAR" -b "$JAR" -H "Accept: application/json" \
+      "http://auth.${COMPANY_DOMAIN}/self-service/registration/flows?id=$RF" | \
+      jq -r '[.ui.nodes[] | select(.attributes.name=="csrf_token") | .attributes.value][0]')
+    CODE=$(curl -s "${R[@]}" -c "$JAR" -b "$JAR" -o /dev/null -w '%{http_code}' \
+      -X POST "http://auth.${COMPANY_DOMAIN}/self-service/registration?flow=$RF" \
+      -H "Content-Type: application/json" -H "Accept: application/json" \
+      -H "Origin: http://auth.${COMPANY_DOMAIN}" \
+      -d "{\"method\":\"password\",\"traits\":{\"email\":\"day26-$TS@example.com\",\"username\":\"day26-$TS\"},\"password\":\"password-123\",\"csrf_token\":\"$CSRF\"}")
+    [ "$CODE" = "200" ] || error "4f 注册失败（拿不到会话）: $CODE"
+    info "② 注册拿会话 → 200 ✓"
+    # ③ burst 前的 stats 基线（/stats 只对 oathkeeper 可见，借道它读）
+    S0=$(ks exec -n bookstore deploy/oathkeeper -c oathkeeper -- \
+      wget -qO- "http://session-cache:8080/stats" 2>/dev/null) || \
+      error "4f 读 session-cache /stats 失败（allow-oathkeeper-to-session-cache 没生效？）"
+    U0=$(echo "$S0" | jq -r .upstream_calls)
+    H0=$(echo "$S0" | jq -r .hits)
+    # ④ burst ×10：同一会话连打业务 API——判决缓存生效时回源应 ≈1
+    for i in $(seq 1 10); do
+      CODE=$(curl -s "${R[@]}" -b "$JAR" -o /dev/null -w '%{http_code}' \
+        "http://order.${BUSINESS_DOMAIN}/api/v1/orders")
+      [ "$CODE" = "200" ] || error "4f burst #$i 预期 200，实际 $CODE（cookie 判决链断了？）"
+    done
+    # ⑤ stats 增量断言：缓存生效的直接判据（4e 证明跨集群通，这里证明
+    #    通了但不再每请求都走）
+    S1=$(ks exec -n bookstore deploy/oathkeeper -c oathkeeper -- \
+      wget -qO- "http://session-cache:8080/stats" 2>/dev/null) || \
+      error "4f 读 session-cache /stats 失败"
+    U1=$(echo "$S1" | jq -r .upstream_calls)
+    H1=$(echo "$S1" | jq -r .hits)
+    UD=$((U1 - U0)); HD=$((H1 - H0))
+    [ "$UD" -le 2 ] || error "4f burst×10 回源 $UD 次（预期 ≤2）——判决缓存没生效？ S0=$S0 S1=$S1"
+    [ "$HD" -ge 8 ] || error "4f burst×10 命中 $HD 次（预期 ≥8）——命中数不对？ S0=$S0 S1=$S1"
+    info "④⑤ burst×10 → 回源 $UD 次、命中 $HD 次 ✓（TTL 窗口内判决缓存生效）"
+    # ⑥ 可用性解耦（有界）：corp 身份面宕机时——
+    #    a. TTL 内的判决由缓存独立提供（upstream 零增量，证明不依赖回源）；
+    #    b. TTL 耗尽后回源失败 → 认证失败 401（解耦有界，不是无界兜底）；
+    #    c. 恢复后回源重建判决。
+    #    断言失败也必须恢复 kratos——不能把故障态留给后续测试。
+    TTL_S=$(echo "$S1" | jq -r .ttl_seconds)
+    WARM_TS=$(date +%s)
+    CODE=$(curl -s "${R[@]}" -b "$JAR" -o /dev/null -w '%{http_code}' \
+      "http://order.${BUSINESS_DOMAIN}/api/v1/orders")
+    [ "$CODE" = "200" ] || error "4f 预热请求预期 200，实际 $CODE"
+    kc -n iam scale deploy/kratos --replicas=0
+    # 立刻打一条 + 查 upstream 增量：此时无论 kratos 是否还在终止中，
+    # upstream 零增量都证明这条判决来自缓存（隔离变量是回源计数，不是 pod 状态）
+    CODE=$(curl -s "${R[@]}" -b "$JAR" -o /dev/null -w '%{http_code}' \
+      "http://order.${BUSINESS_DOMAIN}/api/v1/orders")
+    U2=$(ks exec -n bookstore deploy/oathkeeper -c oathkeeper -- \
+      wget -qO- "http://session-cache:8080/stats" 2>/dev/null | jq -r .upstream_calls)
+    FAIL=""
+    [ "$CODE" = "200" ] || FAIL="kratos 缩 0 后 TTL 内预期 200，实际 $CODE"
+    [ "$U2" -eq "$U1" ] || FAIL="${FAIL:+$FAIL; }TTL 内请求回源了 $((U2 - U1)) 次（预期 0，缓存未接管）"
+    # 等 pod 真消失 + TTL 窗口过期（从预热时刻起算，确定性等待）
+    kc -n iam wait --for=delete pod -l app=kratos --timeout=120s 2>/dev/null || true
+    REMAIN=$((TTL_S + 5 - ($(date +%s) - WARM_TS)))
+    [ "$REMAIN" -gt 0 ] && sleep "$REMAIN"
+    CODE=$(curl -s "${R[@]}" -b "$JAR" -o /dev/null -w '%{http_code}' \
+      "http://order.${BUSINESS_DOMAIN}/api/v1/orders")
+    [ "$CODE" = "401" ] || FAIL="${FAIL:+$FAIL; }TTL 耗尽+回源失败预期 401，实际 $CODE"
+    kc -n iam scale deploy/kratos --replicas=1
+    kc -n iam wait --for=condition=ready pod -l app=kratos --timeout=180s
+    # ready ≠ 网关路由收敛：pod IP 变了，corp 网关要几秒才认新后端，
+    # 窗口内 whoami 503（实测）。先轮询直打 whoami 到 200 把传播窗口
+    # 从断言里剥掉——否则断言测的是网关收敛速度，不是缓存语义
+    CONV=""
+    for i in $(seq 1 30); do
+      WCODE=$(curl -s "${R[@]}" -b "$JAR" -o /dev/null -w '%{http_code}' \
+        "http://auth.${COMPANY_DOMAIN}/sessions/whoami")
+      [ "$WCODE" = "200" ] && CONV=1 && break
+      sleep 2
+    done
+    [ -n "$CONV" ] || FAIL="${FAIL:+$FAIL; }kratos 恢复后 whoami 60s 内未收敛到 200"
+    CODE=$(curl -s "${R[@]}" -b "$JAR" -o /dev/null -w '%{http_code}' \
+      "http://order.${BUSINESS_DOMAIN}/api/v1/orders")
+    [ "$CODE" = "200" ] || FAIL="${FAIL:+$FAIL; }kratos 恢复后预期 200，实际 $CODE"
+    [ -z "$FAIL" ] || error "4f 韧性断言失败：$FAIL"
+    info "⑥ kratos 宕机 → TTL 内缓存独立放行 / TTL 耗尽 401 / 恢复 200 ✓（可用性解耦有界）"
 
     info "=== 5. 监控栈冒烟 (shop 集群) ==="
     for d in prometheus tempo loki grafana; do

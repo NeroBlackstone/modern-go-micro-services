@@ -1,0 +1,83 @@
+# 会话判决缓存（Day 26 热路径优化 · 方案 A）
+# oathkeeper 的 cookie_session/bearer_token 把 check_session_url 指到本服务，
+# 命中即免掉一次跨集群 whoami，未命中才回源 corp——热路径从"每请求跨集群"
+# 变成"每 TTL 一次"，并把 corp 故障对 shop API 的爆炸半径限定在 TTL 内
+# （语义边界与决策见 cmd/session-cache 头注释、docs/day26/02）。
+{{- if .Values.sessionCache.enabled }}
+---
+# Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: session-cache
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: session-cache
+    {{- include "bookstore.labels" (dict "root" . "name" "session-cache") | nindent 4 }}
+spec:
+  replicas: {{ .Values.sessionCache.replicaCount }}
+  selector:
+    matchLabels:
+      app: session-cache
+  template:
+    metadata:
+      labels:
+        app: session-cache
+      annotations:
+        {{- include "bookstore.checksums" (dict "config" .Values.sessionCache.config "secret" dict) | nindent 8 }}
+    spec:
+      containers:
+        - name: session-cache
+          image: {{ .Values.sessionCache.image.repository }}:{{ .Values.sessionCache.image.tag }}
+          imagePullPolicy: {{ .Values.sessionCache.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            {{- range $name, $value := .Values.sessionCache.config }}
+            - name: {{ $name }}
+              value: {{ $value | quote }}
+            {{- end }}
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.sessionCache.resources | nindent 12 }}
+---
+# Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: session-cache
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bookstore.labels" (dict "root" . "name" "session-cache") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app: session-cache
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+      protocol: TCP
+{{- end }}

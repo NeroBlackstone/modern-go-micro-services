@@ -301,6 +301,25 @@ keto:
     # DSN 与 configs/keto/keto.yml 里的 dsn 同值（env 覆盖文件，两处需一致）
     DSN: "postgres://keto:keto_secret@postgres-keto:5432/keto?sslmode=disable"
 
+# ---- Day 26: 会话判决缓存（热路径优化 · 方案 A）----
+# oathkeeper 的 check_session_url 指向本服务；命中免跨集群 whoami，
+# 未命中回源 auth.corp.local（UPSTREAM）。TTL 是"登出/吊销传播延迟"的
+# 上界——这是方案 A 的固有语义，不是可调优的实现细节（docs/day26/02 决策 2）。
+sessionCache:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: bookstore-session-cache   # k8s-deploy.sh --target session-cache 构建，k3d 本地导入
+    tag: latest
+    pullPolicy: Never
+  resources:
+    requests: { cpu: 10m, memory: 16Mi }
+    limits:   { cpu: 100m, memory: 64Mi }
+  config:
+    UPSTREAM: "http://auth.corp.local/sessions/whoami"  # CoreDNS hosts 注入 → edge → corp 网关 → kratos
+    TTL_SECONDS: "30"                                   # burst 断言的窗口（k8s-deploy.sh 4f 依赖此值）
+    MAX_ENTRIES: "10000"
+
 webhook:
   enabled: true
   replicaCount: 1

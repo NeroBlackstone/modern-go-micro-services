@@ -23,6 +23,14 @@ session:
   cookie:
     domain: corp.local
 
+# Day 26 修复（4f 韧性测试炸出的 Day 21 暗伤）：会话 cookie 的加密密钥。
+# 不配 secrets.cookie 时 Kratos 启动随机生成——每个 pod 只认自己签发的
+# cookie，重启即全员登出（实测：scale 0→1 后旧会话 whoami 全 401）。
+# 静态值进文件与 DSN 密码同口径（教学集群；生产走 secret 注入）。
+secrets:
+  cookie:
+    - "3c3f55d9fbc9984241810f7ca03f8a79767599d7bc8cfd23"
+
 # 自服务流程配置
 selfservice:
   # 默认浏览器返回地址（未带 return_to 时的落点 = 用户端门户）

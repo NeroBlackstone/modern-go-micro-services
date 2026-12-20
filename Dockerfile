@@ -24,6 +24,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -o oauth-client-demo-server ./cmd/oauth-cl
 RUN CGO_ENABLED=0 GOOS=linux go build -o webhook-server ./cmd/webhook
 RUN CGO_ENABLED=0 GOOS=linux go build -o admin-service-server ./cmd/admin-service
 RUN CGO_ENABLED=0 GOOS=linux go build -o mock-idp-server ./cmd/mock-idp
+RUN CGO_ENABLED=0 GOOS=linux go build -o session-cache-server ./cmd/session-cache
 
 # ==================== 图书服务 ====================
 FROM alpine:3.19 AS book-service
@@ -104,6 +105,19 @@ COPY --from=builder /app/mock-idp-server .
 EXPOSE 8080
 
 CMD ["./mock-idp-server"]
+
+# ==================== Session Cache（Day 26 热路径优化） ====================
+FROM alpine:3.19 AS session-cache
+
+RUN apk --no-cache add ca-certificates tzdata
+
+WORKDIR /app
+
+COPY --from=builder /app/session-cache-server .
+
+EXPOSE 8080
+
+CMD ["./session-cache-server"]
 
 # ==================== 管理服务 ====================
 FROM alpine:3.19 AS admin-service
