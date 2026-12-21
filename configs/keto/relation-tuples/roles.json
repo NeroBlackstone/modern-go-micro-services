@@ -1,8 +1,0 @@
-[
-  {
-    "namespace": "Role",
-    "object": "admin",
-    "relation": "members",
-    "subject_id": "charlie"
-  }
-]

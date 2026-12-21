@@ -119,6 +119,21 @@ EOF
   rm -rf "$tmp"
 }
 
+# 注册两集群业务命名空间进 ztunnel mTLS（Day 22 机制；Day 27 起是
+# 服务身份的信任前提——自证与 HMAC 已拆（用户上下文明文透传），
+# 未注册 = 身份层真空）。
+# 幂等：label --overwrite；deploy 与 mtls-on 子命令共用。
+register_mtls_namespaces() {
+  for PAIR in "$KCTX_CORP:iam" "$KCTX_SHOP:bookstore"; do
+    CTX="${PAIR%%:*}"; NS="${PAIR##*:}"
+    kubectl --context "$CTX" get cm -n kube-system cilium-config -o yaml 2>/dev/null | grep -q 'enable-ztunnel: "true"' || \
+      error "$CTX: ztunnel 未启用——Step 3 应已开启（cm enable-ztunnel）"
+    ensure_ztunnel_secrets "$CTX"
+    kubectl --context "$CTX" label namespace "$NS" io.cilium/mtls-enabled=true --overwrite >/dev/null
+    info "$CTX: 已注册 namespace/$NS → io.cilium/mtls-enabled=true"
+  done
+}
+
 # 导入镜像到指定 k3d 集群（Day 24 的 OCI index 剥壳法，参数改为集群名在前）。
 # 坑：Docker 29 + containerd 存储的 docker save 会输出残缺的 OCI index，
 # 对策：剥掉 OCI 元数据，只留 manifest.json，再以 archive 方式 --mode direct 导入。
@@ -455,6 +470,11 @@ case $ACTION in
     fi
     kill "$PF_PID" 2>/dev/null || true
     wait "$PF_PID" 2>/dev/null || true
+
+    info "=== Step 6c: 注册 ztunnel mTLS (Day 27 服务身份信任前提, 幂等) ==="
+    # 信封自证已拆（docs/day27），服务身份由 ztunnel mTLS 承接——
+    # 不注册则 4g 断言失败。命名空间级注册，reconciler 向存量 Pod 注入规则。
+    register_mtls_namespaces
 
     info "=== 部署完成 ==="
     info "corp 集群 (身份面):"
@@ -1114,6 +1134,63 @@ EOF
     [ -z "$FAIL" ] || error "4f 韧性断言失败：$FAIL"
     info "⑥ kratos 宕机 → TTL 内缓存独立放行 / TTL 耗尽 401 / 恢复 200 ✓（可用性解耦有界）"
 
+    info "=== 4g. 服务间信任下移冒烟 (Day 27: ztunnel mTLS · 明文用户上下文) ==="
+    # ① 信任前提：两集群命名空间已注册 ztunnel mTLS（Day 22 机制，Day 27 起
+    #    承接服务身份——iss/aud 自证与 HMAC 信封都已拆，未注册 = 身份层真空）
+    for PAIR in "$KCTX_CORP:iam" "$KCTX_SHOP:bookstore"; do
+      CTX="${PAIR%%:*}"; NS="${PAIR##*:}"
+      LBL=$(kubectl --context "$CTX" get ns "$NS" -o jsonpath='{.metadata.labels.io\.cilium/mtls-enabled}' 2>/dev/null || true)
+      [ "$LBL" = "true" ] || \
+        error "$CTX/ns/$NS 未注册 ztunnel mTLS——deploy Step 6c 应已注册（手动恢复: bash scripts/k8s-deploy.sh mtls-on，docs/day27）"
+      kubectl --context "$CTX" -n kube-system rollout status ds/ztunnel-cilium --timeout=60s >/dev/null 2>&1 || \
+        error "$CTX: ztunnel DaemonSet 未就绪"
+      info "$CTX/$NS 注册 + ztunnel 就绪 ✓"
+    done
+    # ② 拆迁落地：SERVICE_AUTH_* 从两个服务的运行时环境整体消失
+    #    （服务名 + HMAC 密钥都删干净，values/config 收缩的直接判据）
+    for DEP in order-service book-service; do
+      ENV_OUT=$(ks exec -n bookstore deploy/$DEP -c $DEP -- env 2>/dev/null) || \
+        error "4g: exec deploy/$DEP env 失败"
+      if echo "$ENV_OUT" | grep -q '^SERVICE_AUTH_'; then
+        error "4g: $DEP 仍带 SERVICE_AUTH_*（values/config 没收缩？Day 27 应已全删）"
+      fi
+      info "$DEP: SERVICE_AUTH_*（服务名+HMAC 密钥）已全删 ✓"
+    done
+    # ③ 业务链：注册拿会话 → POST /api/v1/orders——CreateOrder 内部走
+    #    order→book gRPC（DeductStock），用户上下文 metadata 透传挂了这里
+    #    必炸；走完整认证链（cookie 判决 + Keto 授权 + id_token 注入）也顺带复检
+    R=(--resolve "auth.${COMPANY_DOMAIN}:80:127.0.0.1" \
+       --resolve "order.${BUSINESS_DOMAIN}:80:127.0.0.1")
+    JAR=$(mktemp)
+    TS=$(date +%s)
+    RF=$(curl -s "${R[@]}" -c "$JAR" -H "Accept: application/json" \
+      "http://auth.${COMPANY_DOMAIN}/self-service/registration/browser" | jq -r '.id')
+    CSRF=$(curl -s "${R[@]}" -c "$JAR" -b "$JAR" -H "Accept: application/json" \
+      "http://auth.${COMPANY_DOMAIN}/self-service/registration/flows?id=$RF" | \
+      jq -r '[.ui.nodes[] | select(.attributes.name=="csrf_token") | .attributes.value][0]')
+    CODE=$(curl -s "${R[@]}" -c "$JAR" -b "$JAR" -o /dev/null -w '%{http_code}' \
+      -X POST "http://auth.${COMPANY_DOMAIN}/self-service/registration?flow=$RF" \
+      -H "Content-Type: application/json" -H "Accept: application/json" \
+      -H "Origin: http://auth.${COMPANY_DOMAIN}" \
+      -d "{\"method\":\"password\",\"traits\":{\"email\":\"day27-$TS@example.com\",\"username\":\"day27-$TS\"},\"password\":\"password-123\",\"csrf_token\":\"$CSRF\"}")
+    [ "$CODE" = "200" ] || error "4g 注册失败（拿不到会话）: $CODE"
+    # 测试夹具：books 表无种子数据（仓库无 seed 逻辑，新建集群恒空表——
+    # k8s-load 的 POST 其实一直在吃 400，只是它不校验状态码）。幂等插一条，
+    # 让 CreateOrder 走完 GetBooks + DeductStock 两次 gRPC（上下文各透传一次）
+    ks exec -n bookstore deploy/postgres-book -c postgres -- \
+      psql -U bookstore -d book_db -c \
+      "INSERT INTO books (id,title,author,price,stock,created_at,updated_at) \
+       VALUES (1,'Day27 Test Book','tester',9.90,100,now(),now()) \
+       ON CONFLICT (id) DO NOTHING" >/dev/null 2>&1 || \
+      error "4g: books 种子夹具插入失败（deploy/postgres-book 不在？）"
+    CODE=$(curl -s "${R[@]}" -b "$JAR" -o /dev/null -w '%{http_code}' \
+      -X POST "http://order.${BUSINESS_DOMAIN}/api/v1/orders" \
+      -H "Content-Type: application/json" \
+      -d '{"items":[{"book_id":1,"quantity":1}]}')
+    rm -f "$JAR"
+    [ "$CODE" = "200" ] || error "4g POST /api/v1/orders 预期 200（order→book gRPC + 用户上下文透传断了？）实际 $CODE"
+    info "③ 注册会话 → POST /orders → 200 ✓（gRPC 经 mTLS 信道 + 明文用户上下文透传）"
+
     info "=== 5. 监控栈冒烟 (shop 集群) ==="
     for d in prometheus tempo loki grafana; do
       ks rollout status "deployment/$d" -n monitoring --timeout=60s >/dev/null || \
@@ -1189,18 +1266,9 @@ EOF
     ;;
 
   mtls-on)
-    # Day 22: 注册进 ztunnel mTLS（命名空间级，官方唯一注册粒度）——两集群各注册各的。
-    # ⚠️ 官方 Limitations：ztunnel 干扰 L4 网络策略——注册前先跑 test 留基线。
-    for PAIR in "$KCTX_CORP:iam" "$KCTX_SHOP:bookstore"; do
-      CTX="${PAIR%%:*}"; NS="${PAIR##*:}"
-      helm status cilium -n kube-system --kube-context "$CTX" >/dev/null 2>&1 || \
-        error "$CTX: cilium release 不存在"
-      kubectl --context "$CTX" get cm -n kube-system cilium-config -o yaml | grep -q "enable-ztunnel: \"true\"" || \
-        error "$CTX: ztunnel 未启用——先跑 deploy"
-      ensure_ztunnel_secrets "$CTX"
-      kubectl --context "$CTX" label namespace "$NS" io.cilium/mtls-enabled=true --overwrite
-      info "$CTX: 已注册 namespace/$NS → io.cilium/mtls-enabled=true"
-    done
+    # Day 22 引入的注册子命令；Day 27 起 deploy 已自动注册（信任前提），
+    # 本命令保留用于 mtls-off 后手动恢复——逻辑与 deploy 共用。
+    register_mtls_namespaces
     info "验证: kubectl get ns -l io.cilium/mtls-enabled=true（两集群各查）"
     ;;
 
@@ -1233,7 +1301,7 @@ EOF
     echo "  test         - release + 三门户 + OAuth2/三方/Device + NP/L7/Egress/跨集群边界 + 监控"
     echo "  port-forward - 转发 book gRPC 到本地（shop 集群）"
     echo "  hubble       - 检查 Hubble UI (shop:12000 / corp:12001)"
-    echo "  mtls-on      - 两集群各注册 ztunnel mTLS（注册前先留 test 基线）"
+    echo "  mtls-on      - 手动恢复 ztunnel mTLS 注册（deploy 已自动注册，mtls-off 后用）"
     echo "  mtls-off     - 摘除注册标签（回滚）"
     echo "  delete       - 删除两集群 + edge"
     exit 1

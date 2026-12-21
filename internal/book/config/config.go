@@ -9,13 +9,12 @@ import (
 )
 
 type Config struct {
-	Server      ServerConfig       `mapstructure:"server"`
-	Database    DatabaseConfig     `mapstructure:"database"`
-	Redis       RedisConfig        `mapstructure:"redis"`
-	ServiceAuth ServiceAuthConfig  `mapstructure:"service_auth"`
-	Vault       VaultConfig        `mapstructure:"vault"`
-	OTLP        OTLPConfig         `mapstructure:"otlp"`
-	Log         LogConfig          `mapstructure:"log"`
+	Server   ServerConfig   `mapstructure:"server"`
+	Database DatabaseConfig `mapstructure:"database"`
+	Redis    RedisConfig    `mapstructure:"redis"`
+	Vault    VaultConfig    `mapstructure:"vault"`
+	OTLP     OTLPConfig     `mapstructure:"otlp"`
+	Log      LogConfig      `mapstructure:"log"`
 }
 
 // OTLPConfig 是 traces 与 metrics 共用的 OTLP 出口（Day 20 起直连 Collector，
@@ -52,10 +51,9 @@ type LogConfig struct {
 	Level string `mapstructure:"level"`
 }
 
-type ServiceAuthConfig struct {
-	SharedSecret string `mapstructure:"shared_secret"`
-	ServiceName  string `mapstructure:"service_name"`
-}
+// Day 27: ServiceAuthConfig 整体删除——service_name 先拆（服务自证），
+// shared_secret 后拆（HMAC 信封降级为明文 metadata，见 docs/day27）。
+// 用户上下文透传不走配置：internal/userctx 直读 gRPC metadata。
 
 type VaultConfig struct {
 	Addr     string `mapstructure:"addr"`
@@ -91,8 +89,8 @@ func Load(path string) (*Config, error) {
 	configenv.Str("REDIS_HOST", &cfg.Redis.Host)
 	configenv.Int("REDIS_PORT", &cfg.Redis.Port)
 	configenv.Int("REDIS_DB", &cfg.Redis.DB)
-	configenv.Str("SERVICE_AUTH_SECRET", &cfg.ServiceAuth.SharedSecret)
-	configenv.Str("SERVICE_AUTH_SERVICE_NAME", &cfg.ServiceAuth.ServiceName)
+	// Day 27: SERVICE_AUTH_SECRET / SERVICE_AUTH_SERVICE_NAME 注入点已删
+	// （HMAC 信封 + 服务自证整体拆除，见 docs/day27）
 	configenv.Str("LOG_LEVEL", &cfg.Log.Level)
 	configenv.Str("GIN_MODE", &cfg.Server.Mode)
 	configenv.Str("OTLP_ENDPOINT", &cfg.OTLP.Endpoint)

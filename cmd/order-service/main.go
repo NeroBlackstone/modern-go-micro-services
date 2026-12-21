@@ -18,8 +18,8 @@ import (
 	"modern-micro-services/internal/order/repository"
 	"modern-micro-services/internal/order/service"
 	"modern-micro-services/internal/resilience"
-	"modern-micro-services/internal/serviceauth"
 	"modern-micro-services/internal/tracing"
+	"modern-micro-services/internal/userctx"
 	"modern-micro-services/internal/vaultclient"
 
 	"github.com/gin-gonic/gin"
@@ -70,10 +70,8 @@ func main() {
 		if secrets, err := vaultclient.GetKVSecret(vaultClient, "secret/data/jwt"); err == nil {
 			vaultclient.OverlayString(secrets, "secret", &cfg.JWT.Secret)
 		}
-		// 从 Vault 覆盖服务间认证密钥
-		if secrets, err := vaultclient.GetKVSecret(vaultClient, "secret/data/service-auth"); err == nil {
-			vaultclient.OverlayString(secrets, "shared_secret", &cfg.ServiceAuth.SharedSecret)
-		}
+		// Day 27: secret/data/service-auth 覆盖已删——HMAC 信封拆除，
+		// 用户上下文明文透传无密钥可言（docs/day27）
 	} else {
 		logger.Info("vault not available, using local config")
 	}
@@ -151,28 +149,16 @@ func main() {
 	// 为 book-service 创建限流器（每秒 100 请求，突发 50）
 	bookLimiter := resilience.NewGRPCRateLimiter(resilience.RateLimiterConfig{Rate: 100, Burst: 50})
 
-	// ========== 初始化服务间认证 ==========
-	serviceAuthTTL, err := time.ParseDuration(cfg.ServiceAuth.TTL)
-	if err != nil {
-		serviceAuthTTL = 5 * time.Minute
-	}
-	serviceAuthCfg := &serviceauth.Config{
-		SharedSecret:  cfg.ServiceAuth.SharedSecret,
-		ServiceName:   cfg.ServiceAuth.ServiceName,
-		TargetService: cfg.ServiceAuth.TargetService,
-		TTL:           serviceAuthTTL,
-	}
-
 	// ========== 初始化 gRPC clients，使用 K8s DNS 服务发现 ==========
 	// 在 K8s 中，服务名自动解析为 ClusterIP，同命名空间内直接用服务名
-	// 拦截器链：Tracing → ServiceAuth → CircuitBreaker → Retry → RateLimiter
+	// 拦截器链：Tracing → UserContext → CircuitBreaker → Retry → RateLimiter
 	bookConn, err := grpc.NewClient(
 		"book-service:9092",
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultServiceConfig(`{"loadBalancingConfig":[{"round_robin":{}}]}`),
 		grpc.WithChainUnaryInterceptor(
 			tracing.UnaryClientInterceptor(),
-			serviceauth.UnaryClientInterceptor(serviceAuthCfg, logger),
+			userctx.UnaryClientInterceptor(),
 			resilience.CircuitBreakerInterceptor(bookCB),
 			resilience.RetryInterceptor(retryCfg),
 			resilience.RateLimiterInterceptor(bookLimiter),

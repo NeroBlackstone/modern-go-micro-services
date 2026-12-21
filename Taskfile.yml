@@ -57,20 +57,6 @@ tasks:
     generates:
       - '{{.BIN_DIR}}/order-service'
 
-  # ==================== Docker ====================
-  docker-up:
-    desc: Start all services with Docker
-    cmd: docker compose up --build -d
-    silent: false
-
-  docker-down:
-    desc: Stop all services
-    cmd: docker compose down
-
-  docker-logs:
-    desc: View service logs
-    cmd: docker compose logs -f
-
   # ==================== Test ====================
   test:
     desc: Run all tests

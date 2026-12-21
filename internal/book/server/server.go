@@ -7,8 +7,8 @@ import (
 
 	bookv1 "modern-micro-services/gen/bookstore/book/v1"
 	"modern-micro-services/internal/book/handler"
-	"modern-micro-services/internal/serviceauth"
 	"modern-micro-services/internal/tracing"
+	"modern-micro-services/internal/userctx"
 
 	"google.golang.org/grpc"
 )
@@ -19,7 +19,7 @@ type GRPCServer struct {
 	logger     *slog.Logger
 }
 
-func NewGRPCServer(grpcHandler *handler.GRPCHandler, port int, logger *slog.Logger, serviceAuthCfg *serviceauth.Config) (*GRPCServer, error) {
+func NewGRPCServer(grpcHandler *handler.GRPCHandler, port int, logger *slog.Logger) (*GRPCServer, error) {
 	addr := fmt.Sprintf(":%d", port)
 	lis, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -29,7 +29,7 @@ func NewGRPCServer(grpcHandler *handler.GRPCHandler, port int, logger *slog.Logg
 	grpcServer := grpc.NewServer(
 		grpc.ChainUnaryInterceptor(
 			tracing.UnaryServerInterceptor(),
-			serviceauth.UnaryServerInterceptor(serviceAuthCfg, logger),
+			userctx.UnaryServerInterceptor(),
 		),
 	)
 	bookv1.RegisterBookServiceServer(grpcServer, grpcHandler)

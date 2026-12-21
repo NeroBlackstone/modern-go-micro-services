@@ -93,15 +93,15 @@ book:
     REDIS_PORT: "6379"
     REDIS_DB: "0"
     GIN_MODE: "debug"
-    SERVICE_AUTH_SERVICE_NAME: "book-service"
+    # Day 27: SERVICE_AUTH_SERVICE_NAME 已删（服务自证拆除，见 docs/day27）
     LOG_LEVEL: "info"
     # Day 20: traces+metrics 统一走 OTel Collector（monitoring 命名空间）
     # 短名 otelcol.monitoring 依赖 svc.cluster.local 搜索域，跨 ns 可解析
     OTLP_ENDPOINT: "otelcol.monitoring:4318"
   secret:                  # 键名 = 环境变量名（模板自动生成 env → Secret）
-    # SERVICE_AUTH_SECRET 必须与 order 的同名值一致，否则 Day 13 的服务间 JWT 对不上
+    # Day 27: SERVICE_AUTH_SECRET 已删——HMAC 信封拆除，用户上下文
+    # 由 internal/userctx 明文 metadata 透传（见 docs/day27）
     DATABASE_PASSWORD: "bookstore123"
-    SERVICE_AUTH_SECRET: "super-secret-key-change-in-production"
   autoscaling:             # Day 18：CPU 指标 HPA
     enabled: true
     minReplicas: 2
@@ -135,15 +135,14 @@ order:
     RABBITMQ_USER: "guest"
     GIN_MODE: "debug"
     LOG_LEVEL: "info"
-    SERVICE_AUTH_SERVICE_NAME: "order-service"
+    # Day 27: SERVICE_AUTH_SERVICE_NAME 已删（服务自证拆除，见 docs/day27）
     OTLP_ENDPOINT: "otelcol.monitoring:4318"   # Day 20: traces+metrics 统一出口
   secret:
-    # SERVICE_AUTH_SECRET 与 book 一致（Day 13 服务间认证）；
-    # JWT_SECRET 与测试文档本地签发 token 的密钥一致（k8s-load.sh）
+    # JWT_SECRET 与测试文档本地签发 token 的密钥一致（k8s-load.sh）；
+    # Day 27: SERVICE_AUTH_SECRET 已删——HMAC 信封拆除（见 docs/day27）
     DATABASE_PASSWORD: "bookstore123"
     RABBITMQ_PASSWORD: "guest"
     JWT_SECRET: "your-secret-key-change-in-production"
-    SERVICE_AUTH_SECRET: "super-secret-key-change-in-production"
   autoscaling:
     enabled: true
     minReplicas: 2

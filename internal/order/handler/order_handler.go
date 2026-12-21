@@ -10,7 +10,7 @@ import (
 	"modern-micro-services/internal/order/config"
 	"modern-micro-services/internal/order/model"
 	"modern-micro-services/internal/order/service"
-	"modern-micro-services/internal/serviceauth"
+	"modern-micro-services/internal/userctx"
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
@@ -102,9 +102,10 @@ func (h *OrderHandler) JWTAuth() gin.HandlerFunc {
 		c.Set("username", claims.Username)
 		c.Set("kratos_id", claims.Sub) // 保留原始 Kratos identity ID
 
-		// 将用户信息注入到请求 context，供下游服务间认证使用
-		ctx := context.WithValue(c.Request.Context(), serviceauth.CallerUserKey, userIDStr)
-		ctx = context.WithValue(ctx, serviceauth.CallerEmailKey, claims.Email)
+		// 将用户信息注入到请求 context，供 gRPC 客户端拦截器
+		// 明文写入 metadata 逐跳透传（Day 27 userctx）
+		ctx := context.WithValue(c.Request.Context(), userctx.CallerUserKey, userIDStr)
+		ctx = context.WithValue(ctx, userctx.CallerEmailKey, claims.Email)
 		c.Request = c.Request.WithContext(ctx)
 
 		c.Next()

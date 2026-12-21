@@ -9,15 +9,14 @@ import (
 )
 
 type Config struct {
-	Server      ServerConfig       `mapstructure:"server"`
-	Database    DatabaseConfig     `mapstructure:"database"`
-	RabbitMQ    RabbitMQConfig     `mapstructure:"rabbitmq"`
-	JWT         JWTConfig          `mapstructure:"jwt"`
-	Kratos      KratosConfig       `mapstructure:"kratos"`
-	ServiceAuth ServiceAuthConfig  `mapstructure:"service_auth"`
-	Vault       VaultConfig        `mapstructure:"vault"`
-	OTLP        OTLPConfig         `mapstructure:"otlp"`
-	Log         LogConfig          `mapstructure:"log"`
+	Server   ServerConfig   `mapstructure:"server"`
+	Database DatabaseConfig `mapstructure:"database"`
+	RabbitMQ RabbitMQConfig `mapstructure:"rabbitmq"`
+	JWT      JWTConfig      `mapstructure:"jwt"`
+	Kratos   KratosConfig   `mapstructure:"kratos"`
+	Vault    VaultConfig    `mapstructure:"vault"`
+	OTLP     OTLPConfig     `mapstructure:"otlp"`
+	Log      LogConfig      `mapstructure:"log"`
 }
 
 // OTLPConfig 是 traces 与 metrics 共用的 OTLP 出口（Day 20 起直连 Collector，
@@ -63,12 +62,9 @@ type KratosConfig struct {
 	AdminURL  string `mapstructure:"admin_url"`
 }
 
-type ServiceAuthConfig struct {
-	SharedSecret  string `mapstructure:"shared_secret"`
-	ServiceName   string `mapstructure:"service_name"`
-	TargetService string `mapstructure:"target_service"`
-	TTL           string `mapstructure:"ttl"`
-}
+// Day 27: ServiceAuthConfig 整体删除——service_name/target_service 先拆
+// （服务自证），shared_secret/ttl 后拆（HMAC 信封降级为明文 metadata，
+// 见 docs/day27）。用户上下文透传不走配置：internal/userctx 直读 metadata。
 
 type VaultConfig struct {
 	Addr     string `mapstructure:"addr"`
@@ -111,8 +107,8 @@ func Load(path string) (*Config, error) {
 	configenv.Str("RABBITMQ_USER", &cfg.RabbitMQ.User)
 	configenv.Str("RABBITMQ_PASSWORD", &cfg.RabbitMQ.Password)
 	configenv.Str("JWT_SECRET", &cfg.JWT.Secret)
-	configenv.Str("SERVICE_AUTH_SECRET", &cfg.ServiceAuth.SharedSecret)
-	configenv.Str("SERVICE_AUTH_SERVICE_NAME", &cfg.ServiceAuth.ServiceName)
+	// Day 27: SERVICE_AUTH_SECRET / SERVICE_AUTH_SERVICE_NAME 注入点已删
+	// （HMAC 信封 + 服务自证整体拆除，见 docs/day27）
 	configenv.Str("LOG_LEVEL", &cfg.Log.Level)
 	configenv.Str("GIN_MODE", &cfg.Server.Mode)
 	configenv.Str("OTLP_ENDPOINT", &cfg.OTLP.Endpoint)

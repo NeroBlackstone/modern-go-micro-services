@@ -177,10 +177,14 @@ func writeResp(w http.ResponseWriter, status int, body []byte, ctype string) {
 }
 
 func handleCheck(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
+	// Day 27 坑 1（4g 测试炸出，Day 26 暗伤）：Oathkeeper 的
+	// cookie_session/bearer_token 会把**原始请求的方法**转发到
+	// check_session_url——POST/PUT/DELETE 业务请求到这里曾被上面的
+	// GET-only 限制 405 拒掉（405 在 handler 之前，stats/日志全无，
+	// 非 GET 认证请求全断；Hubble 观察到连接存在但计数零变化）。
+	// 直连 Kratos whoami 时代无此问题（whoami 全方法 200，实测）。
+	// 判决语义与方法无关：一律按读处理（回源也恒为 GET，见 forward）。
+	// 不再限制 r.Method。
 
 	key, cacheable := credentialKey(r)
 	if !cacheable {

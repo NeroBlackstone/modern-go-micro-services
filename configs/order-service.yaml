@@ -26,11 +26,8 @@ kratos:
   public_url: "http://kratos:4433"
   admin_url: "http://kratos:4434"
 
-service_auth:
-  shared_secret: "${SERVICE_AUTH_SECRET}"
-  service_name: "order-service"
-  target_service: "book-service"
-  ttl: "5m"
+# Day 27: service_auth 段整体删除——HMAC 信封拆除，用户上下文
+# 由 internal/userctx 明文透传，无密钥配置可言（见 docs/day27）
 
 vault:
   addr: "${VAULT_ADDR}"

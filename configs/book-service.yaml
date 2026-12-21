@@ -19,9 +19,8 @@ redis:
   password: ""
   db: 0
 
-service_auth:
-  shared_secret: "${SERVICE_AUTH_SECRET}"
-  service_name: "book-service"
+# Day 27: service_auth 段整体删除——HMAC 信封拆除，用户上下文
+# 由 internal/userctx 明文透传，无密钥配置可言（见 docs/day27）
 
 vault:
   addr: "${VAULT_ADDR}"

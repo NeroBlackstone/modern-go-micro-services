@@ -20,7 +20,6 @@ import (
 	"modern-micro-services/internal/book/server"
 	"modern-micro-services/internal/book/service"
 	"modern-micro-services/internal/metrics"
-	"modern-micro-services/internal/serviceauth"
 	"modern-micro-services/internal/tracing"
 	"modern-micro-services/internal/vaultclient"
 
@@ -58,10 +57,8 @@ func main() {
 			&cfg.Database.DBName,
 			logger,
 		)
-		// 从 Vault 覆盖服务间认证密钥
-		if secrets, err := vaultclient.GetKVSecret(vaultClient, "secret/data/service-auth"); err == nil {
-			vaultclient.OverlayString(secrets, "shared_secret", &cfg.ServiceAuth.SharedSecret)
-		}
+		// Day 27: secret/data/service-auth 覆盖已删——HMAC 信封拆除，
+		// 用户上下文明文透传无密钥可言（docs/day27）
 	} else {
 		logger.Info("vault not available, using local config")
 	}
@@ -107,13 +104,9 @@ func main() {
 	bookSvc := service.NewBookService(bookRepo)
 	grpcHandler := handler.NewGRPCHandler(bookSvc)
 
-	// 初始化服务间认证配置
-	serviceAuthCfg := &serviceauth.Config{
-		SharedSecret: cfg.ServiceAuth.SharedSecret,
-		ServiceName:  cfg.ServiceAuth.ServiceName,
-	}
-
-	grpcServer, err := server.NewGRPCServer(grpcHandler, cfg.Server.GRPCPort, logger, serviceAuthCfg)
+	// Day 27: 无服务间认证配置——用户上下文由 userctx 拦截器明文透传，
+	// 服务身份由 ztunnel mTLS 承接（docs/day27）
+	grpcServer, err := server.NewGRPCServer(grpcHandler, cfg.Server.GRPCPort, logger)
 	if err != nil {
 		logger.Error("failed to create gRPC server", "error", err)
 		os.Exit(1)
